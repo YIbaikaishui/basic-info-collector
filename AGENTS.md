@@ -2,6 +2,23 @@
 
 基础信息收集工具 - AI Agent 使用指南
 
+**GitHub 仓库**: https://github.com/YIbaikaishui/basic-info-collector (私有)
+
+---
+
+## 快速开始
+
+```bash
+# 克隆仓库
+git clone https://github.com/YIbaikaishui/basic-info-collector.git
+
+# 安装依赖
+pip install -r requirements.txt
+
+# 开始使用
+python cli.py collect website example.com
+```
+
 ## 项目结构
 
 ```
@@ -149,16 +166,17 @@ pip install -r requirements.txt
 
 如需添加新功能：
 
-1. 创建新模块（如 `email.py`）
-2. 在 `cli.py` 中添加导入和子命令
-3. 更新 `SKILL.md` 和 `AGENTS.md`
+1. 在 `core/` 目录下创建新模块（如 `core/email.py`）
+2. 在 `core/__init__.py` 中导出函数
+3. 在 `cli.py` 中添加导入和子命令
+4. 更新 `SKILL.md` 和 `AGENTS.md`
 
 ## 核心模块说明
 
 | 模块 | 功能 | 关键函数 |
 |------|------|----------|
-| `utils.py` | URL/域名标准化 | `normalize_url()`, `normalize_domain()` |
-| `website.py` | 网站信息抓取 | `collect_website()`, `get_contact_info()` |
-| `domain_whois.py` | WHOIS查询 | `collect_whois()` |
-| `phone.py` | 手机号提取 | `collect_phone()` |
-| `account.py` | 账号信息 | `collect_account()` |
+| `core/utils.py` | URL/域名标准化 | `normalize_url()`, `normalize_domain()` |
+| `core/website.py` | 网站信息抓取 | `collect_website()`, `get_contact_info()` |
+| `core/domain_whois.py` | WHOIS查询 | `collect_whois()` |
+| `core/phone.py` | 手机号提取 | `collect_phone()` |
+| `core/account.py` | 账号信息 | `collect_account()` |
