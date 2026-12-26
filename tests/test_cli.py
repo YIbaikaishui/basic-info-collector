@@ -98,6 +98,44 @@ def test_no_enrich_skips_external_lookups(monkeypatch, router, demo_html):
     assert not any("ip-api" in url for url in router.calls)
 
 
+def test_collect_website_fetches_homepage_and_robots_once(monkeypatch, router, demo_html):
+    """主页与 robots.txt 各只请求一次，旧字段与 assets 复用同一份结果。"""
+    robots_text = "User-agent: *\nDisallow: /admin\n"
+    router.add(
+        "https://demo.example.org",
+        text=demo_html,
+        headers={"Server": "nginx", "X-Powered-By": "Express", "Content-Type": "text/html"},
+    )
+    router.add("https://demo.example.org/robots.txt", text=robots_text)
+    router.add("https://demo.example.org/sitemap.xml", status=404)
+    router.add("https://demo.example.org/sitemap_index.xml", status=404)
+    for path in ("/static/favicon.png", "/favicon.ico", "/favicon.png", "/apple-touch-icon.png"):
+        router.add("https://demo.example.org" + path, status=404)
+
+    code, payload = run_cli(
+        monkeypatch, ["collect", "website", "demo.example.org", "--no-enrich"]
+    )
+
+    assert payload["status"] == "success"
+    assert router.calls.count("https://demo.example.org") == 1
+    assert router.calls.count("https://demo.example.org/robots.txt") == 1
+
+    info = payload["data"]["info"]
+    # 旧 robots 三键保持不变，且与 assets.robots 同源
+    assert info["robots"] == {
+        "url": "https://demo.example.org/robots.txt",
+        "exists": True,
+        "content": robots_text,
+    }
+    assert info["assets"]["robots"]["content_preview"] == robots_text
+    assert info["assets"]["robots"]["disallow_all"] is False
+    # server 字段来自主页响应头，不再二次请求
+    assert info["server"]["url"] == "https://demo.example.org"
+    assert info["server"]["server"] == "nginx"
+    assert info["server"]["powered_by"] == "Express"
+    assert info["server"]["content_type"] == "text/html"
+
+
 # ---- 其余子命令的返回骨架 ----------------------------------------------------
 
 

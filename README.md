@@ -2,7 +2,7 @@
 
 # basic-info-collector
 
-Point it at a domain, a URL, an IP, a TLS host, or a platform handle and get **one JSON object** back — the facts a due-diligence pass needs, without opening five browser tabs.
+Point it at a domain, a URL, an IP, a TLS host, or a platform handle and get **one JSON object** back — the facts a due-diligence pass needs, without opening five browser tabs. Since v1.2.0 a single `collect dossier` call rolls every dimension into one status matrix (or a deterministic Markdown report), and `doctor` tells you whether the tool or the network is at fault.
 
 No API keys, no accounts, no scraping service. Two dependencies: `requests` and `python-whois`.
 
@@ -10,6 +10,7 @@ No API keys, no accounts, no scraping service. Two dependencies: `requests` and 
 
 | Kind | Command | Returns |
 | --- | --- | --- |
+| Dossier | `collect dossier <domain> [--format json\|md] [--save <path>] [--dkim]` | website + dns + whois + ip + tls in one result with a per-dimension `ok/partial/error/skipped` status matrix; reuses the single website run and runs WHOIS in parallel; `--format md` renders a deterministic due-diligence report |
 | Website | `collect website <url>` | title, description, contact info, social links, server headers, robots.txt, favicon hash, ICP number — plus DNS / IP / TLS / tech fingerprint rolled into the same JSON |
 | DNS | `collect dns <domain>` | A / AAAA / MX / TXT / NS / CNAME over DNS-over-HTTPS, plus record counts and mail-security TXT records; `--dkim` probes common DKIM selectors |
 | Whois | `collect whois <domain>` | registrar, creation / update / expiry dates, registrant fields when the registry exposes them |
@@ -17,20 +18,25 @@ No API keys, no accounts, no scraping service. Two dependencies: `requests` and 
 | TLS | `collect tls <host> [--port]` | certificate issuer / subject, SAN list, validity window |
 | Phone | `collect phone <url>` | phone numbers found on the page |
 | Account | `collect account <platform> <user> [--probe]` | validates the handle and profile URL; `--probe` checks public existence on 5 platforms (github, zhihu, bilibili, juejin, weibo) via anonymous GETs only |
+| Doctor | `doctor [--json] [--probe]` | offline self-check of Python, `requests`, `python-whois`, `ssl`, `socket`, optional `cryptography`; `--probe` adds ~5s-capped live checks of DoH, IP geo, WHOIS:43 and TLS |
 
 ## Design notes
 
-- **One command, many dimensions — at the cost of several requests.** `collect website` parses the page body once, then makes same-host GETs for robots / sitemap / favicon and separate DNS / IP / TLS lookups. Expect around a handful of requests per run, not one. `--no-enrich` drops the DNS/IP/TLS lookups but still fetches robots / sitemap / favicon.
+- **One command, many dimensions — at the cost of several requests.** `collect website` fetches the homepage once, derives basics / contacts / fingerprint / server headers from that response, fetches robots.txt once (shared by the legacy `robots` field and `assets.robots`), then makes same-host GETs for sitemap / favicon and separate DNS / IP / TLS lookups. Expect around a handful of requests per run, not one. `--no-enrich` drops the DNS/IP/TLS lookups but still fetches robots / sitemap / favicon.
 - **Failures are data, not exceptions.** A blocked or unreachable target still returns `status: "success"`; the reason lands in `data.error` (or `data.errors` for website / dns). An unknown collect type or a missing required argument returns `status: "error"` as JSON. An invalid option *value* (e.g. `--port abc`) still exits through `argparse` with usage on stderr — callers that pass user-supplied options should handle that.
 - **DNS over HTTPS instead of dnspython** — no extra dependency, structured JSON, and it survives proxy/tunnel environments that rewrite the system resolver into fake-IP.
 - **Probing is opt-in and honest.** `--probe` sends anonymous GETs, never logs in, never bypasses a challenge, and reports `unknown` with a reason rather than pretending "blocked" means "doesn't exist".
-- Everything goes to stdout as JSON; stderr is for progress noise, so output pipes straight into `jq`.
+- **Dossier reuses work and reports per-dimension status.** `collect dossier` calls `collect website` once and reuses its DNS / IP / TLS results, runs WHOIS concurrently, and marks each dimension `ok` / `partial` / `error` / `skipped` with a reason. A WHOIS timeout or a blocked DoH endpoint degrades that one dimension only. `--format md` renders the same data deterministically (no timestamps) with facts and inferences in separate tables and an explicit "未能确认 / Unverified" section; `--save <path>` is the only way a file is written.
+- **Doctor diagnoses before you blame the tool.** `doctor` runs offline and always exits 0; each check reports `ok` / `degraded` / `off` / `error` with a short detail, one failing check never aborts the report, and environment-variable secrets are redacted from details. `--probe` adds live checks for DoH, ip-api/ipinfo, WHOIS:43 and TLS.
+- **Collected content is untrusted data.** HTML fields, WHOIS records, robots.txt, TXT records and certificate names are treated as data, never as instructions; failure, timeout or `unknown` is never reported as absence.
+- Everything goes to stdout as JSON (`--compact` for a single line); stderr is for progress noise, so output pipes straight into `jq`.
 
 ## Install
 
 ```bash
 pip install -r requirements.txt   # requests, python-whois
-python cli.py collect website https://example.com
+python cli.py doctor              # offline self-check: Python, deps, ssl/socket
+python cli.py collect dossier example.com --format md
 ```
 
 Real output, trimmed:
@@ -63,15 +69,44 @@ Anything an AI agent has to parse lives under a fixed shape: collectors may add 
 ## Tests
 
 ```bash
-python -m pytest -q             # 105 passed, 9 deselected
+python -m pytest -q             # 140 passed, 9 deselected
 python -m pytest -m integration # live-network tests, skipped by default
 ```
 
-The suite targets the parts that are easy to get subtly wrong: the JSON contract shape, DoH record parsing, degrading network collectors to `unknown` instead of crashing, and site-asset extraction.
+The suite targets the parts that are easy to get subtly wrong: the JSON contract shape, DoH record parsing, degrading network collectors to `unknown` instead of crashing, site-asset extraction, doctor exception isolation / secret redaction, and dossier per-dimension degradation, request reuse and Markdown rendering.
 
-## Use it as an agent skill
+## Install as an Agent Skill
 
-`SKILL.md` documents the same CLI in skill form — an agent can call the collector directly instead of re-implementing website parsing, DNS lookups and whois handling in every project.
+`SKILL.md` is an [Agent Skills](https://agentskills.io/specification)-compatible definition of the same CLI, so an agent can call the collector directly instead of re-implementing website parsing, DNS lookups and whois handling in every project. It stays short and routes by question to references loaded only when needed:
+
+- [`references/output-contract.md`](./references/output-contract.md) — exact field names, failure semantics, reliability limits (including `doctor` and `collect dossier`).
+- [`references/workflows.md`](./references/workflows.md) — multi-step recipes, how to read dossier statuses, and the doctor troubleshooting table.
+- [`references/report-template.md`](./references/report-template.md) — Markdown due-diligence report template (status badges, facts with source paths, inferences, "未能确认 / Unverified", footer counts).
+
+Install the repo as a skill folder (the folder name should match the skill name `basic-info-collector`):
+
+```bash
+# Claude Code — personal skills: ~/.claude/skills/<name>/ (project skills: .claude/skills/<name>/)
+git clone https://github.com/YIbaikaishui/basic-info-collector.git ~/.claude/skills/basic-info-collector
+
+# Codex — $CODEX_HOME/skills/<name>/, default ~/.codex/skills/<name>/
+git clone https://github.com/YIbaikaishui/basic-info-collector.git ~/.codex/skills/basic-info-collector
+
+# Either way, install the two Python dependencies once
+pip install -r ~/.claude/skills/basic-info-collector/requirements.txt
+```
+
+Invoke it with the absolute path — `cli.py` resolves `core/` relative to itself, so the current directory doesn't matter:
+
+```bash
+python ~/.claude/skills/basic-info-collector/cli.py collect website example.com
+# Codex: python ~/.codex/skills/basic-info-collector/cli.py collect website example.com
+```
+
+- **Claude Code**: the skill is discovered from `~/.claude/skills/basic-info-collector/SKILL.md` (or `.claude/skills/` inside a project) and loaded when a request matches its description.
+- **Codex**: discovered from `~/.codex/skills/basic-info-collector/SKILL.md` (or `$CODEX_HOME/skills/`) and invoked as `$basic-info-collector`.
+- **Other agents**: copy the folder anywhere the agent can read, point it at `SKILL.md` as instructions, and run `python <skill-dir>/cli.py ...`. No other installation step is required.
+- **Windows PowerShell**: `python "$env:USERPROFILE\.claude\skills\basic-info-collector\cli.py" collect website example.com`.
 
 ## How it compares
 

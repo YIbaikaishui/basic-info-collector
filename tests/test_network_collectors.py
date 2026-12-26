@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import json
 import ssl
+import threading
+import time
+from datetime import datetime
 
 import pytest
 
 from conftest import FakeResponse
-from core import ipgeo, tls
+from core import domain_whois, ipgeo, tls
 
 
 # ---- IP 归属 -----------------------------------------------------------------
@@ -213,3 +216,100 @@ def test_collect_tls_verification_error_path(monkeypatch):
     assert result["ok"] is False
     assert result["trusted"] is False
     assert "no decoder available" in result["error"]
+
+
+# ---- WHOIS ------------------------------------------------------------------
+
+
+def test_collect_whois_maps_fields_and_passes_timeout(monkeypatch):
+    class FakeWhois:
+        domain_name = "example.com"
+        registrar = "Example Registrar"
+        creation_date = [datetime(1995, 8, 14), datetime(1995, 8, 14)]
+        expiration_date = datetime(2027, 8, 13)
+        updated_date = datetime(2026, 1, 1)
+        status = ["clientTransferProhibited"]
+        name_servers = ["A.IANA-SERVERS.NET", "B.IANA-SERVERS.NET"]
+        emails = "admin@example.com"
+        phone = None
+        org = "Example Org"
+        country = "US"
+        state = "CA"
+        city = "LA"
+
+    seen = {}
+
+    def fake(domain, timeout=None):
+        seen["domain"] = domain
+        seen["timeout"] = timeout
+        return FakeWhois()
+
+    monkeypatch.setattr(domain_whois.whois, "whois", fake)
+    result = domain_whois.collect_whois("https://example.com/", timeout=3.5)
+
+    assert result["domain"] == "example.com"
+    assert result["registrar"] == "Example Registrar"
+    assert result["creation_date"] == "1995-08-14 00:00:00"
+    assert result["expiration_date"] == "2027-08-13 00:00:00"
+    assert result["name_servers"] == "A.IANA-SERVERS.NET, B.IANA-SERVERS.NET"
+    assert result["phone"] == ""
+    assert result["org"] == "Example Org"
+    assert "error" not in result
+    assert seen == {"domain": "example.com", "timeout": 3.5}
+
+
+def test_collect_whois_times_out_without_blocking(monkeypatch):
+    """注册局无响应时必须在超时后降级为 error=timed out，而不是一直挂着。"""
+    release = threading.Event()
+
+    def slow(domain, timeout=None):
+        release.wait(5)
+        return object()
+
+    monkeypatch.setattr(domain_whois.whois, "whois", slow)
+    started = time.monotonic()
+    try:
+        result = domain_whois.collect_whois("slow.example", timeout=0.05)
+    finally:
+        release.set()
+    elapsed = time.monotonic() - started
+
+    assert result == {"error": "timed out", "domain": "slow.example"}
+    assert elapsed < 1.0
+
+
+def test_collect_whois_tolerates_old_signature_without_timeout(monkeypatch):
+    """旧版 python-whois 没有 timeout 参数时仍能正常调用。"""
+    class LegacyResult:
+        domain_name = "legacy.example"
+        registrar = "Legacy Registrar"
+        creation_date = None
+        expiration_date = None
+        updated_date = None
+        status = None
+        name_servers = None
+        emails = None
+        phone = None
+        org = None
+        country = None
+        state = None
+        city = None
+
+    def legacy(domain):
+        assert domain == "legacy.example"
+        return LegacyResult()
+
+    monkeypatch.setattr(domain_whois.whois, "whois", legacy)
+    result = domain_whois.collect_whois("legacy.example", timeout=1.0)
+    assert result["domain"] == "legacy.example"
+    assert result["registrar"] == "Legacy Registrar"
+    assert "error" not in result
+
+
+def test_collect_whois_exception_degrades(monkeypatch):
+    def boom(domain, timeout=None):
+        raise RuntimeError("registry unreachable")
+
+    monkeypatch.setattr(domain_whois.whois, "whois", boom)
+    result = domain_whois.collect_whois("x.example")
+    assert result == {"error": "registry unreachable", "domain": "x.example"}

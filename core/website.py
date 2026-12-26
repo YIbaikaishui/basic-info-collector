@@ -11,7 +11,7 @@
 from __future__ import annotations
 
 import re
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 
 from . import contacts, dns, fingerprint, ipgeo, site_assets, tls
 from .http import FetchResult, fetch
@@ -83,14 +83,41 @@ def build_contact(url: str, html: str) -> Dict[str, Any]:
     }
 
 
-def build_assets(url: str, html: str) -> Dict[str, Any]:
-    """robots / sitemap / favicon / ICP，在已抓到的 HTML 上派生。"""
-    robots = site_assets.get_robots(url)
+def build_assets(
+    url: str, html: str, robots: Optional[Dict[str, Any]] = None
+) -> Dict[str, Any]:
+    """robots / sitemap / favicon / ICP，在已抓到的 HTML 上派生。
+
+    传入 ``robots``（``site_assets.get_robots`` 的结果）时直接复用，
+    不再重复请求 robots.txt。
+    """
+    if robots is None:
+        robots = site_assets.get_robots(url)
     return {
         "robots": robots,
         "sitemap": site_assets.get_sitemap(url, robots),
         "favicon": site_assets.get_favicon(url, html),
         "icp": site_assets.extract_icp(html),
+    }
+
+
+def build_server(url: str, headers: Dict[str, str]) -> Dict[str, Any]:
+    """从已抓到的响应头里提取服务器信息（不发请求）。"""
+    return {
+        "url": url,
+        "server": headers.get("Server", ""),
+        "powered_by": headers.get("X-Powered-By", ""),
+        "content_type": headers.get("Content-Type", ""),
+        "connection": headers.get("Connection", ""),
+    }
+
+
+def _legacy_robots(probe: Dict[str, Any]) -> Dict[str, Any]:
+    """把 ``get_robots`` 的结果裁成旧接口的 url/exists/content 三键。"""
+    return {
+        "url": probe["url"],
+        "exists": probe["exists"],
+        "content": probe["content_preview"],
     }
 
 
@@ -113,26 +140,14 @@ def get_contact_info(url: str) -> Dict[str, Any]:
 
 def get_robots_txt(url: str) -> Dict[str, Any]:
     """读取 robots.txt（旧接口，返回 exists/content）。"""
-    probe = site_assets.get_robots(url)
-    return {
-        "url": probe["url"],
-        "exists": probe["exists"],
-        "content": probe["content_preview"],
-    }
+    return _legacy_robots(site_assets.get_robots(url))
 
 
 def get_server_info(url: str) -> Dict[str, Any]:
     """获取服务器信息（服务器类型、X-Powered-By 等）。"""
     target = normalize_url(url)
     result: FetchResult = fetch(target, timeout=10, read_body=False)
-    headers = result.headers
-    return {
-        "url": target,
-        "server": headers.get("Server", ""),
-        "powered_by": headers.get("X-Powered-By", ""),
-        "content_type": headers.get("Content-Type", ""),
-        "connection": headers.get("Connection", ""),
-    }
+    return build_server(target, result.headers)
 
 
 def collect_website(url: str, enrich: bool = True) -> Dict[str, Any]:
@@ -149,13 +164,16 @@ def collect_website(url: str, enrich: bool = True) -> Dict[str, Any]:
     domain = domain_from_url(url) or normalize_domain(url)
     result = fetch(target, timeout=10)
     html = result.text if result.ok else ""
+    # robots.txt 只抓一次：旧字段 robots 与 assets.robots 共用同一份结果
+    robots_probe = site_assets.get_robots(target)
 
     payload: Dict[str, Any] = {
         "domain": domain,
         "basic": parse_basic(target, html, result.status),
         "contact": build_contact(target, html),
-        "robots": get_robots_txt(url),
-        "server": get_server_info(target),
+        "robots": _legacy_robots(robots_probe),
+        # 响应头来自上面那次主页请求，不再二次抓取主页
+        "server": build_server(target, result.headers),
     }
 
     fp = fingerprint.detect(result.headers, html)
@@ -164,7 +182,7 @@ def collect_website(url: str, enrich: bool = True) -> Dict[str, Any]:
     payload["server"]["technologies"] = fp["technologies"]
     payload["server"]["cdn"] = fp["cdn"]
 
-    payload["assets"] = build_assets(target, html)
+    payload["assets"] = build_assets(target, html, robots=robots_probe)
     payload["icp"] = payload["assets"]["icp"]
 
     if not enrich:

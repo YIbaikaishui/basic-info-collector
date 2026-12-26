@@ -7,7 +7,7 @@ import json
 import pytest
 
 from conftest import FakeResponse
-from core import probe, site_assets
+from core import probe, site_assets, website
 
 
 # ---- robots.txt --------------------------------------------------------------
@@ -111,6 +111,33 @@ def test_get_favicon_large_image_has_no_base64(router):
     result = site_assets.get_favicon("https://x.example", "")
     assert result["bytes"] == 20_000
     assert result["base64"] is None
+
+
+# ---- build_assets 复用已抓结果 -------------------------------------------------
+
+
+def test_build_assets_reuses_given_robots(router, demo_html):
+    """传入 robots 时不应再请求 robots.txt。"""
+    robots = {
+        "url": "https://x.example/robots.txt",
+        "exists": True,
+        "status": 200,
+        "sitemap_urls": [],
+        "disallow_all": False,
+        "content_preview": "",
+        "error": None,
+    }
+    router.add("https://x.example/sitemap.xml", status=404)
+    router.add("https://x.example/sitemap_index.xml", status=404)
+    router.add("https://x.example/static/favicon.png", status=404)
+    router.add("https://x.example/favicon.ico", status=404)
+    router.add("https://x.example/favicon.png", status=404)
+    router.add("https://x.example/apple-touch-icon.png", status=404)
+
+    assets = website.build_assets("https://x.example", demo_html, robots=robots)
+
+    assert assets["robots"] is robots
+    assert not any("robots.txt" in url for url in router.calls)
 
 
 # ---- 账号探测 ----------------------------------------------------------------------------
