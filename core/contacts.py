@@ -23,7 +23,10 @@ EMAIL_FALSE_POSITIVES = {
 }
 
 MOBILE_RE = re.compile(r"(?:\+?86)?1[3-9]\d{9}")
-LANDLINE_RE = re.compile(r"(?:010|020|021|022|023|024|025|027|028|029)\d{7,8}")
+# 固话常见写法带区号分隔符：010-88886666 / 021 8888 6666
+LANDLINE_RE = re.compile(
+    r"(?:010|020|021|022|023|024|025|027|028|029)[\s-]?\d{3,4}[\s-]?\d{4}"
+)
 
 ADDRESS_RE = re.compile(r"(?:地址|address)[：:]\s*([^\n<]{6,80})", re.IGNORECASE)
 
@@ -82,7 +85,9 @@ def extract_emails(html: str, limit: int = 10) -> List[str]:
 def extract_phones(html: str, limit: int = 10) -> List[str]:
     haystack = html or ""
     found = MOBILE_RE.findall(haystack) + LANDLINE_RE.findall(haystack)
-    return _dedupe(found, limit)
+    # 010-88886666 与 01088886666 是同一个号，统一成纯数字便于去重比对
+    normalized = [re.sub(r"[\s-]", "", item) for item in found]
+    return _dedupe(normalized, limit)
 
 
 def extract_addresses(html: str, limit: int = 5) -> List[str]:

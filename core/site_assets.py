@@ -38,6 +38,29 @@ DEFAULT_FAVICON_PATHS = (
     "/apple-touch-icon.png",
 )
 
+# 很多站点在 /favicon.ico 上用 200 返回一张 HTML 错误页。
+# 只看 Content-Type 会被 text/plain、application/octet-stream 这类搞混，
+# 所以补一层文件头校验：认不出来的内容一律不当图标。
+_IMAGE_MAGIC = (
+    b"\x00\x00\x01\x00",  # ICO
+    b"\x89PNG\r\n\x1a\n",  # PNG
+    b"GIF87a",
+    b"GIF89a",
+    b"\xff\xd8\xff",  # JPEG
+)
+
+
+def _looks_like_image(body: bytes, content_type: str) -> bool:
+    if any(body.startswith(magic) for magic in _IMAGE_MAGIC):
+        return True
+    head = body[:512].lstrip().lower()
+    if head.startswith(b"<svg") or head.startswith(b"<?xml"):
+        return True
+    lowered = content_type.lower()
+    if "image/" in lowered and "html" not in lowered:
+        return True
+    return False
+
 
 def _fetch_text(url: str, max_bytes: int = 12_000) -> Dict[str, Any]:
     result = fetch(url, timeout=8, read_body=True)
@@ -152,9 +175,7 @@ def get_favicon(url: str, html: str = "") -> Dict[str, Any]:
         if not result.ok or not result.content:
             checked.append({"url": candidate, "status": result.status})
             continue
-        if "image" not in content_type.lower() and not candidate.lower().endswith(
-            (".ico", ".png", ".svg")
-        ):
+        if not _looks_like_image(result.content, content_type):
             checked.append({"url": candidate, "status": result.status, "skip": "not an image"})
             continue
 

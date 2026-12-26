@@ -47,7 +47,10 @@ def parse_basic(url: str, html: str, status_code: int) -> Dict[str, Any]:
             r'<meta[^>]*content=["\']([^"\']+)["\'][^>]*name=["\']keywords["\']', html
         ),
         "canonical": canonical or None,
-        "language": _search(r'<html[^>]+lang=["\']([^"\']+)["\']', html) or None,
+        "language": _search(
+            r'<html[^>]+lang=["\']?([a-zA-Z-]+)["\'\s>]', html
+        )
+        or None,
         "open_graph": {
             "title": _search(r'<meta[^>]+property=["\']og:title["\'][^>]*content=["\']([^"\']+)["\']', html),
             "description": _search(
@@ -165,17 +168,7 @@ def collect_website(url: str, enrich: bool = True) -> Dict[str, Any]:
     payload["icp"] = payload["assets"]["icp"]
 
     if not enrich:
-        payload["dns"] = {
-            "domain": domain,
-            "records": {},
-            "record_counts": {},
-            "errors": ["enrich disabled"],
-            "spf": dns.analyze_spf([]),
-            "dmarc": dns.analyze_dmarc_empty(),
-            "mx": [],
-            "email_provider": None,
-            "ns_provider": None,
-        }
+        payload["dns"] = dns.empty_dns(domain, "enrich disabled")
         payload["ip"] = ipgeo.empty("", "enrich disabled")
         payload["tls"] = tls.empty(domain, "enrich disabled")
         payload["errors"] = [f"fetch: {result.error}"] if result.error else []

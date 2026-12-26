@@ -56,7 +56,12 @@ def cmd_collect(args):
     elif args.type == "whois":
         if not args.target:
             return error("whois requires a domain")
-        result = collect_whois(args.target)
+        # 采集层自己已经吞了异常；这里再兜一层，保证
+        # 外层 command 结构不会因为意外异常整个丢掉。
+        try:
+            result = collect_whois(args.target)
+        except Exception as exc:  # noqa: BLE001 - 采集失败降级到 data.error
+            result = {"error": str(exc), "domain": args.target}
         output = {
             "status": "success",
             "command": "collect whois",
@@ -120,7 +125,7 @@ def build_parser():
     collect_subparsers = collect_parser.add_subparsers(dest="type", help="收集类型")
 
     website_parser = collect_subparsers.add_parser("website", help="收集网站信息")
-    website_parser.add_argument("target", help="目标 URL 或域名")
+    website_parser.add_argument("target", nargs="?", help="目标 URL 或域名")
     website_parser.add_argument(
         "--no-enrich",
         action="store_true",
@@ -129,16 +134,18 @@ def build_parser():
     website_parser.set_defaults(func=cmd_collect)
 
     whois_parser = collect_subparsers.add_parser("whois", help="查询域名 whois 信息")
-    whois_parser.add_argument("target", help="目标域名")
+    whois_parser.add_argument("target", nargs="?", help="目标域名")
     whois_parser.set_defaults(func=cmd_collect)
 
     phone_parser = collect_subparsers.add_parser("phone", help="从网站提取手机号")
-    phone_parser.add_argument("target", help="目标 URL")
+    phone_parser.add_argument("target", nargs="?", help="目标 URL")
     phone_parser.set_defaults(func=cmd_collect)
 
     account_parser = collect_subparsers.add_parser("account", help="账号信息与存在性探测")
-    account_parser.add_argument("platform", help="平台名称，如 github/juejin/zhihu/weibo/bilibili")
-    account_parser.add_argument("username", help="用户名或数字 UID")
+    account_parser.add_argument(
+        "platform", nargs="?", help="平台名称，如 github/juejin/zhihu/weibo/bilibili"
+    )
+    account_parser.add_argument("username", nargs="?", help="用户名或数字 UID")
     account_parser.add_argument(
         "--probe",
         action="store_true",
@@ -147,23 +154,37 @@ def build_parser():
     account_parser.set_defaults(func=cmd_collect)
 
     dns_parser = collect_subparsers.add_parser("dns", help="DNS 记录与邮件安全线索")
-    dns_parser.add_argument("target", help="目标域名")
+    dns_parser.add_argument("target", nargs="?", help="目标域名")
     dns_parser.add_argument("--dkim", action="store_true", help="额外探测常见 DKIM selector")
     dns_parser.set_defaults(func=cmd_collect)
 
     ip_parser = collect_subparsers.add_parser("ip", help="IP 归属与 ASN")
-    ip_parser.add_argument("target", help="IP 地址或域名")
+    ip_parser.add_argument("target", nargs="?", help="IP 地址或域名")
     ip_parser.set_defaults(func=cmd_collect)
 
     tls_parser = collect_subparsers.add_parser("tls", help="TLS 证书信息")
-    tls_parser.add_argument("target", help="目标主机或 URL")
+    tls_parser.add_argument("target", nargs="?", help="目标主机或 URL")
     tls_parser.add_argument("--port", type=int, default=443, help="端口，默认 443")
     tls_parser.set_defaults(func=cmd_collect)
 
     return parser
 
 
+COLLECT_TYPES = ("website", "whois", "phone", "account", "dns", "ip", "tls")
+
+
 def main(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    # 未知 collect 类型不能落到 argparse 的 choices 上：那会 SystemExit(2)
+    # 并把 usage 文本泼到 stderr，AI 调用方解析不了。先在这里收敛成 JSON 错误。
+    if (
+        len(argv) >= 2
+        and argv[0] == "collect"
+        and not argv[1].startswith("-")
+        and argv[1] not in COLLECT_TYPES
+    ):
+        return error(f"Unknown collect type: {argv[1]}")
+
     parser = build_parser()
     args = parser.parse_args(argv)
 

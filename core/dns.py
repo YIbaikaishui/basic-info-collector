@@ -297,6 +297,28 @@ def collect_dns(target: str, with_dkim: bool = False) -> Dict[str, Any]:
     return result
 
 
+def empty_dns(domain: str, error: str = "") -> Dict[str, Any]:
+    """
+    不发任何查询的空结构。
+
+    ``--no-enrich`` 时用这个占位：外部维度"空但结构完整"，
+    调用方可以照常读 ``records["A"]``，不用到处判 None。
+    """
+    return {
+        "domain": domain,
+        "records": {rtype: [] for rtype in RECORD_TYPES},
+        "record_counts": {rtype: 0 for rtype in RECORD_TYPES},
+        "errors": [error] if error else [],
+        "spf": analyze_spf([]),
+        "dmarc": analyze_dmarc_empty(),
+        "dkim_selectors": [],
+        "mx": [],
+        "email_provider": None,
+        "ns_provider": None,
+        "records_source": None,
+    }
+
+
 def analyze_dmarc_empty() -> Dict[str, Any]:
     """没有 DMARC 时的默认结构，供占位与测试复用。"""
     return {
