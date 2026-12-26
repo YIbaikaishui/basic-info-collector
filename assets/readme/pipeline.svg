@@ -1,0 +1,67 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 360" width="1200" height="360" role="img" aria-labelledby="pipe-title pipe-desc" lang="zh-CN">
+  <title id="pipe-title">collect dossier 流水线：一个域名，一条命令，五个维度</title>
+  <desc id="pipe-desc">三栏流程图。输入：一个域名 example.com。采集：website 主页只抓 1 次，涵盖同站资产与指纹；dns、ip、tls 复用 website 的结果，不重复请求；whois 与 website 并发，整次上限 10 秒。输出：dimensions 五维状态矩阵，signals 风险·亮点·未确认，格式为 JSON 或 Markdown。</desc>
+
+  <defs>
+    <radialGradient id="ambient" cx="0.06" cy="0" r="0.78">
+      <stop offset="0" stop-color="#E9B45C" stop-opacity="0.08"/>
+      <stop offset="0.55" stop-color="#E9B45C" stop-opacity="0.02"/>
+      <stop offset="1" stop-color="#E9B45C" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+
+  <g id="canvas">
+    <rect width="1200" height="360" rx="28" fill="#0B0C0F"/>
+    <rect width="1200" height="360" rx="28" fill="url(#ambient)"/>
+    <rect x="0.5" y="0.5" width="1199" height="359" rx="27.5" fill="none" stroke="#1E232C" stroke-width="1"/>
+  </g>
+
+  <g id="stage-input" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans SC', 'Microsoft YaHei', sans-serif">
+    <rect x="56" y="44" width="232" height="272" rx="16" fill="#111419" stroke="#222833" stroke-width="1"/>
+    <circle cx="68" cy="98.5" r="3.2" fill="#E9B45C"/>
+    <text x="82" y="104" font-family="ui-monospace, 'SF Mono', 'SFMono-Regular', Menlo, Consolas, 'Cascadia Mono', 'Liberation Mono', monospace" font-size="18" font-weight="600" letter-spacing="1.8" fill="#8A919D">INPUT</text>
+    <text x="82" y="178" font-family="ui-monospace, 'SF Mono', 'SFMono-Regular', Menlo, Consolas, 'Cascadia Mono', 'Liberation Mono', monospace" font-size="24" fill="#F5F2EC">example.com</text>
+    <text x="82" y="222" font-size="19" fill="#C6C3BC">一个域名</text>
+    <text x="82" y="252" font-size="18" fill="#8A919D">一条命令，五个维度</text>
+  </g>
+
+  <g id="flow-arrows" fill="none" stroke="#5A6270" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M292 180 H305"/>
+    <path d="M303 175.5 L309 180 L303 184.5"/>
+    <path d="M878 180 H891"/>
+    <path d="M889 175.5 L895 180 L889 184.5"/>
+  </g>
+
+  <g id="stage-collect">
+    <rect x="318" y="44" width="556" height="272" rx="16" fill="#111419" stroke="#222833" stroke-width="1"/>
+    <circle cx="332" cy="98.5" r="3.2" fill="#E9B45C"/>
+    <text x="344" y="104" font-family="ui-monospace, 'SF Mono', 'SFMono-Regular', Menlo, Consolas, 'Cascadia Mono', 'Liberation Mono', monospace" font-size="18" font-weight="600" letter-spacing="1.8" fill="#8A919D">COLLECT</text>
+    <text x="848" y="104" text-anchor="end" font-family="ui-monospace, 'SF Mono', 'SFMono-Regular', Menlo, Consolas, 'Cascadia Mono', 'Liberation Mono', monospace" font-size="18" fill="#727A87">collect dossier example.com</text>
+
+    <g id="collect-rows" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans SC', 'Microsoft YaHei', sans-serif">
+      <text x="344" y="162" font-family="ui-monospace, 'SF Mono', 'SFMono-Regular', Menlo, Consolas, 'Cascadia Mono', 'Liberation Mono', monospace" font-size="21" fill="#F2EFE9">website</text>
+      <text x="534" y="162" font-size="19" fill="#9AA2AE">主页只抓 1 次 · 同站资产 · 指纹</text>
+
+      <text x="344" y="206" font-family="ui-monospace, 'SF Mono', 'SFMono-Regular', Menlo, Consolas, 'Cascadia Mono', 'Liberation Mono', monospace" font-size="21" fill="#F2EFE9">dns · ip · tls</text>
+      <text x="534" y="206" font-size="19" fill="#9AA2AE">复用 website 的结果，不重复请求</text>
+
+      <text x="344" y="250" font-family="ui-monospace, 'SF Mono', 'SFMono-Regular', Menlo, Consolas, 'Cascadia Mono', 'Liberation Mono', monospace" font-size="21" fill="#F2EFE9">whois</text>
+      <text x="534" y="250" font-size="19" fill="#9AA2AE">与 website 并发 · 整次上限 10 秒</text>
+    </g>
+  </g>
+
+  <g id="stage-output" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans SC', 'Microsoft YaHei', sans-serif">
+    <rect x="904" y="44" width="240" height="272" rx="16" fill="#111419" stroke="#222833" stroke-width="1"/>
+    <circle cx="916" cy="98.5" r="3.2" fill="#E9B45C"/>
+    <text x="928" y="104" font-family="ui-monospace, 'SF Mono', 'SFMono-Regular', Menlo, Consolas, 'Cascadia Mono', 'Liberation Mono', monospace" font-size="18" font-weight="600" letter-spacing="1.8" fill="#8A919D">OUTPUT</text>
+
+    <text x="928" y="150" font-family="ui-monospace, 'SF Mono', 'SFMono-Regular', Menlo, Consolas, 'Cascadia Mono', 'Liberation Mono', monospace" font-size="20" fill="#F2EFE9">dimensions</text>
+    <text x="928" y="178" font-size="18" fill="#9AA2AE">五维状态矩阵</text>
+
+    <text x="928" y="214" font-family="ui-monospace, 'SF Mono', 'SFMono-Regular', Menlo, Consolas, 'Cascadia Mono', 'Liberation Mono', monospace" font-size="20" fill="#F2EFE9">signals</text>
+    <text x="928" y="242" font-size="18" fill="#9AA2AE">风险 · 亮点 · 未确认</text>
+
+    <line x1="928" y1="258" x2="1120" y2="258" stroke="#222833" stroke-width="1"/>
+    <text x="928" y="284" font-family="ui-monospace, 'SF Mono', 'SFMono-Regular', Menlo, Consolas, 'Cascadia Mono', 'Liberation Mono', monospace" font-size="18" fill="#E9B45C">JSON · Markdown</text>
+  </g>
+</svg>

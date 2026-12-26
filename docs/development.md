@@ -13,7 +13,7 @@ basic-info-collector/
 ├── README.md                    # 中文落地页 + 安装方式
 ├── LICENSE                      # MIT
 ├── pytest.ini                   # pytest 配置（默认跳过 integration 标记）
-├── assets/readme/hero.svg       # README 头图
+├── assets/readme/              # README 视觉：hero.svg 头图、pipeline.svg 流水线图
 ├── references/
 │   ├── output-contract.md       # 各采集器 / doctor / dossier 字段契约与可靠边界（按需查阅）
 │   ├── workflows.md             # 多步配方、dossier 状态解读、doctor 排障表（按需查阅）
