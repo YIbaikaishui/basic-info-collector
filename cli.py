@@ -1,15 +1,24 @@
 #!/usr/bin/env python3
 """
-基础信息收集CLI工具
-命令行入口，解析参数并调用各模块
+基础信息收集 CLI
+
+命令行入口：解析参数 -> 调用 core 模块 -> stdout 输出统一 JSON。
+
+所有子命令输出结构固定为::
+
+    {"status": "success" | "error", "command": "collect <type>", "data": {...}}
+
+采集本身失败（目标连不上、接口被限流）依然是 ``status: success``，
+因为那是"采集到的事实"，失败原因写在 ``data`` 的 ``error`` 字段里；
+只有参数错误才会输出 ``status: error``。
 """
 
 import argparse
 import json
-import sys
 import os
+import sys
 
-# 添加当前目录到路径，以便导入core
+# 添加当前目录到路径，以便导入 core
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from core import (
@@ -18,18 +27,35 @@ from core import (
     collect_phone,
     collect_account,
 )
+from core import dns as dns_module
+from core import ipgeo, tls as tls_module
+from core.utils import domain_from_url
+
+
+def emit(output):
+    """统一的 JSON 输出口，方便测试替换。"""
+    print(json.dumps(output, ensure_ascii=False, indent=2))
+    return 0
+
+
+def error(message):
+    return emit({"status": "error", "message": message})
 
 
 def cmd_collect(args):
-    """执行收集命令"""
+    """执行 collect 子命令。"""
     if args.type == "website":
-        result = collect_website(args.target)
+        if not args.target:
+            return error("website requires a target url")
+        result = collect_website(args.target, enrich=not args.no_enrich)
         output = {
             "status": "success",
             "command": "collect website",
             "data": {"url": args.target, "info": result},
         }
     elif args.type == "whois":
+        if not args.target:
+            return error("whois requires a domain")
         result = collect_whois(args.target)
         output = {
             "status": "success",
@@ -37,59 +63,115 @@ def cmd_collect(args):
             "data": {"domain": args.target, "whois": result},
         }
     elif args.type == "phone":
+        if not args.target:
+            return error("phone requires a target url")
         result = collect_phone(args.target)
         output = {"status": "success", "command": "collect phone", "data": result}
     elif args.type == "account":
         # account 需要 platform 和 username
-        result = collect_account(args.platform, args.username)
+        if not args.platform or not args.username:
+            return error("account requires <platform> <username>")
+        result = collect_account(
+            args.platform, args.username, with_probe=args.probe
+        )
         output = {"status": "success", "command": "collect account", "data": result}
+    elif args.type == "dns":
+        if not args.target:
+            return error("dns requires a domain")
+        result = dns_module.collect_dns(args.target, with_dkim=args.dkim)
+        output = {
+            "status": "success",
+            "command": "collect dns",
+            "data": {"domain": result["domain"], "dns": result},
+        }
+    elif args.type == "ip":
+        if not args.target:
+            return error("ip requires an ip or domain")
+        result = ipgeo.collect_ip(args.target)
+        output = {
+            "status": "success",
+            "command": "collect ip",
+            "data": {"target": args.target, "ip": result},
+        }
+    elif args.type == "tls":
+        if not args.target:
+            return error("tls requires a host")
+        result = tls_module.collect_tls(args.target, port=args.port)
+        if result.get("ok") and result.get("days_remaining") is not None:
+            result["expiring_soon"] = tls_module.is_expiring_soon(result)
+        output = {
+            "status": "success",
+            "command": "collect tls",
+            "data": {"host": domain_from_url(args.target), "tls": result},
+        }
     else:
-        output = {"status": "error", "message": f"Unknown collect type: {args.type}"}
+        return error(f"Unknown collect type: {args.type}")
 
-    print(json.dumps(output, ensure_ascii=False, indent=2))
-    return 0
+    return emit(output)
 
 
-def main():
+def build_parser():
     parser = argparse.ArgumentParser(
-        description="基础信息收集工具 - 收集网站信息、域名whois信息、手机号、账号信息",
+        description="基础信息收集工具 - 网站、域名、DNS、IP 归属、TLS、手机号、账号",
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-
     subparsers = parser.add_subparsers(dest="command", help="可用命令")
-
-    # collect 命令
     collect_parser = subparsers.add_parser("collect", help="收集信息")
     collect_subparsers = collect_parser.add_subparsers(dest="type", help="收集类型")
 
-    # website 子命令
     website_parser = collect_subparsers.add_parser("website", help="收集网站信息")
-    website_parser.add_argument("target", help="目标URL")
+    website_parser.add_argument("target", help="目标 URL 或域名")
+    website_parser.add_argument(
+        "--no-enrich",
+        action="store_true",
+        help="只抓网页本身，不做 DNS/IP/TLS 等外部查询",
+    )
     website_parser.set_defaults(func=cmd_collect)
 
-    # whois 子命令
-    whois_parser = collect_subparsers.add_parser("whois", help="查询域名whois信息")
+    whois_parser = collect_subparsers.add_parser("whois", help="查询域名 whois 信息")
     whois_parser.add_argument("target", help="目标域名")
     whois_parser.set_defaults(func=cmd_collect)
 
-    # phone 子命令
     phone_parser = collect_subparsers.add_parser("phone", help="从网站提取手机号")
-    phone_parser.add_argument("target", help="目标URL")
+    phone_parser.add_argument("target", help="目标 URL")
     phone_parser.set_defaults(func=cmd_collect)
 
-    # account 子命令
-    account_parser = collect_subparsers.add_parser("account", help="记录账号信息")
-    account_parser.add_argument("platform", help="平台名称")
-    account_parser.add_argument("username", help="用户名")
+    account_parser = collect_subparsers.add_parser("account", help="账号信息与存在性探测")
+    account_parser.add_argument("platform", help="平台名称，如 github/juejin/zhihu/weibo/bilibili")
+    account_parser.add_argument("username", help="用户名或数字 UID")
+    account_parser.add_argument(
+        "--probe",
+        action="store_true",
+        help="联网做存在性探测（只查公开信息，不登录）",
+    )
     account_parser.set_defaults(func=cmd_collect)
 
-    args = parser.parse_args()
+    dns_parser = collect_subparsers.add_parser("dns", help="DNS 记录与邮件安全线索")
+    dns_parser.add_argument("target", help="目标域名")
+    dns_parser.add_argument("--dkim", action="store_true", help="额外探测常见 DKIM selector")
+    dns_parser.set_defaults(func=cmd_collect)
+
+    ip_parser = collect_subparsers.add_parser("ip", help="IP 归属与 ASN")
+    ip_parser.add_argument("target", help="IP 地址或域名")
+    ip_parser.set_defaults(func=cmd_collect)
+
+    tls_parser = collect_subparsers.add_parser("tls", help="TLS 证书信息")
+    tls_parser.add_argument("target", help="目标主机或 URL")
+    tls_parser.add_argument("--port", type=int, default=443, help="端口，默认 443")
+    tls_parser.set_defaults(func=cmd_collect)
+
+    return parser
+
+
+def main(argv=None):
+    parser = build_parser()
+    args = parser.parse_args(argv)
 
     if hasattr(args, "func"):
         return args.func(args)
-    else:
-        parser.print_help()
-        return 1
+
+    parser.print_help()
+    return 1
 
 
 if __name__ == "__main__":

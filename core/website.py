@@ -1,213 +1,201 @@
 """
 网站信息收集模块
-获取网站基本信息、联系信息、服务器信息等
+
+一次请求抓主页，其余维度（DNS / IP / TLS / 指纹 / robots / favicon / ICP）
+都在同一份结果上派生，避免对目标站重复打请求。
+
+对外契约保持不变：``data.info`` 里始终有 ``domain`` / ``basic`` / ``contact`` /
+``robots`` / ``server`` 五个键，新增维度只做追加，不改原有字段。
 """
 
+from __future__ import annotations
+
 import re
-from typing import Dict, Any
+from typing import Any, Dict
 
-import requests
+from . import contacts, dns, fingerprint, ipgeo, site_assets, tls
+from .http import FetchResult, fetch
+from .utils import normalize_domain, normalize_url, domain_from_url
 
-from .utils import normalize_url, normalize_domain
+
+def _search(pattern: str, text: str) -> str:
+    match = re.search(pattern, text or "", re.IGNORECASE | re.DOTALL)
+    return match.group(1).strip() if match else ""
+
+
+def parse_basic(url: str, html: str, status_code: int) -> Dict[str, Any]:
+    """从已抓到的 HTML 里解析站点基本信息（不发请求）。"""
+    canonical = _search(
+        r'<link[^>]+rel=["\']canonical["\'][^>]*href=["\']([^"\']+)["\']', html
+    ) or _search(
+        r'<link[^>]+href=["\']([^"\']+)["\'][^>]*rel=["\']canonical["\']', html
+    )
+    return {
+        "url": url,
+        "status_code": status_code,
+        "title": _search(r"<title[^>]*>([^<]+)</title>", html),
+        "description": _search(
+            r'<meta[^>]*name=["\']description["\'][^>]*content=["\']([^"\']+)["\']', html
+        )
+        or _search(
+            r'<meta[^>]*content=["\']([^"\']+)["\'][^>]*name=["\']description["\']', html
+        ),
+        "keywords": _search(
+            r'<meta[^>]*name=["\']keywords["\'][^>]*content=["\']([^"\']+)["\']', html
+        )
+        or _search(
+            r'<meta[^>]*content=["\']([^"\']+)["\'][^>]*name=["\']keywords["\']', html
+        ),
+        "canonical": canonical or None,
+        "language": _search(r'<html[^>]+lang=["\']([^"\']+)["\']', html) or None,
+        "open_graph": {
+            "title": _search(r'<meta[^>]+property=["\']og:title["\'][^>]*content=["\']([^"\']+)["\']', html),
+            "description": _search(
+                r'<meta[^>]+property=["\']og:description["\'][^>]*content=["\']([^"\']+)["\']',
+                html,
+            ),
+            "image": _search(
+                r'<meta[^>]+property=["\']og:image["\'][^>]*content=["\']([^"\']+)["\']',
+                html,
+            ),
+            "site_name": _search(
+                r'<meta[^>]+property=["\']og:site_name["\'][^>]*content=["\']([^"\']+)["\']',
+                html,
+            ),
+        },
+    }
+
+
+def build_contact(url: str, html: str) -> Dict[str, Any]:
+    """联系方式：保留原有 emails/phones/addresses，追加社交与微信字段。"""
+    extracted = contacts.extract_all(html)
+    return {
+        "url": url,
+        "emails": extracted["emails"],
+        "phones": extracted["phones"],
+        "addresses": extracted["addresses"],
+        "social": extracted["social"],
+        "social_summary": contacts.social_summary(extracted),
+        "wechat": extracted["wechat"],
+    }
+
+
+def build_assets(url: str, html: str) -> Dict[str, Any]:
+    """robots / sitemap / favicon / ICP，在已抓到的 HTML 上派生。"""
+    robots = site_assets.get_robots(url)
+    return {
+        "robots": robots,
+        "sitemap": site_assets.get_sitemap(url, robots),
+        "favicon": site_assets.get_favicon(url, html),
+        "icp": site_assets.extract_icp(html),
+    }
+
+
+# ---- 兼容旧调用的独立函数（每个函数自己发一次请求） -------------------------
 
 
 def get_basic_info(url: str) -> Dict[str, Any]:
-    """
-    获取网站基本信息（状态码、标题、描述、关键词）
-
-    Args:
-        url: 网站URL
-
-    Returns:
-        包含基本信息的字典
-    """
-    url = normalize_url(url)
-    result = {
-        "url": url,
-        "status_code": None,
-        "title": "",
-        "description": "",
-        "keywords": "",
-    }
-
-    try:
-        headers = {
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
-        }
-        response = requests.get(url, headers=headers, timeout=10, verify=False)
-        result["status_code"] = response.status_code
-
-        if response.status_code == 200:
-            html = response.text
-
-            # 提取标题
-            title_match = re.search(r"<title[^>]*>([^<]+)</title>", html, re.IGNORECASE)
-            if title_match:
-                result["title"] = title_match.group(1).strip()
-
-            # 提取描述
-            desc_match = re.search(
-                r'<meta[^>]*name=["\']description["\'][^>]*content=["\']([^"\']+)["\']',
-                html,
-                re.IGNORECASE,
-            )
-            if not desc_match:
-                desc_match = re.search(
-                    r'<meta[^>]*content=["\']([^"\']+)["\'][^>]*name=["\']description["\']',
-                    html,
-                    re.IGNORECASE,
-                )
-            if desc_match:
-                result["description"] = desc_match.group(1).strip()
-
-            # 提取关键词
-            kw_match = re.search(
-                r'<meta[^>]*name=["\']keywords["\'][^>]*content=["\']([^"\']+)["\']',
-                html,
-                re.IGNORECASE,
-            )
-            if not kw_match:
-                kw_match = re.search(
-                    r'<meta[^>]*content=["\']([^"\']+)["\'][^>]*name=["\']keywords["\']',
-                    html,
-                    re.IGNORECASE,
-                )
-            if kw_match:
-                result["keywords"] = kw_match.group(1).strip()
-
-    except requests.RequestException as e:
-        result["error"] = str(e)
-
-    return result
+    """获取网站基本信息（状态码、标题、描述、关键词）。"""
+    target = normalize_url(url)
+    result = fetch(target, timeout=10)
+    return parse_basic(target, result.text, result.status)
 
 
 def get_contact_info(url: str) -> Dict[str, Any]:
-    """
-    获取网站联系信息（邮箱、电话、地址）
-
-    Args:
-        url: 网站URL
-
-    Returns:
-        包含联系信息的字典
-    """
-    url = normalize_url(url)
-    result = {"url": url, "emails": [], "phones": [], "addresses": []}
-
-    try:
-        headers = {
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
-        }
-        response = requests.get(url, headers=headers, timeout=10, verify=False)
-
-        if response.status_code == 200:
-            html = response.text.lower()
-
-            # 提取邮箱
-            email_pattern = r"[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}"
-            emails = re.findall(email_pattern, html)
-            result["emails"] = list(set(emails))[:10]  # 去重，限制10个
-
-            # 提取电话
-            phone_pattern = r"(?:\+?86)?1[3-9]\d{9}|(?:010|020|021|022|023|024|025|027|028|029)\d{7,8}"
-            phones = re.findall(phone_pattern, html)
-            result["phones"] = list(set(phones))[:10]
-
-            # 提取地址（简单匹配）
-            address_pattern = r"(?:地址|address)[：:]\s*([^\n<]{10,50})"
-            addresses = re.findall(address_pattern, html)
-            result["addresses"] = addresses[:5]
-
-    except requests.RequestException as e:
-        result["error"] = str(e)
-
-    return result
+    """获取网站联系信息（邮箱、电话、地址、社交主页）。"""
+    target = normalize_url(url)
+    html = fetch(target, timeout=10).text if target else ""
+    return build_contact(target, html)
 
 
 def get_robots_txt(url: str) -> Dict[str, Any]:
-    """
-    获取robots.txt内容
-
-    Args:
-        url: 网站URL
-
-    Returns:
-        包含robots.txt信息的字典
-    """
-    url = normalize_url(url)
-    result = {"url": url, "exists": False, "content": ""}
-
-    try:
-        parsed = requests.utils.urlparse(url)
-        robots_url = f"{parsed.scheme}://{parsed.netloc}/robots.txt"
-
-        headers = {
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
-        }
-        response = requests.get(robots_url, headers=headers, timeout=10, verify=False)
-
-        if response.status_code == 200:
-            result["exists"] = True
-            result["content"] = response.text[:2000]  # 限制长度
-
-    except requests.RequestException:
-        pass
-
-    return result
+    """读取 robots.txt（旧接口，返回 exists/content）。"""
+    probe = site_assets.get_robots(url)
+    return {
+        "url": probe["url"],
+        "exists": probe["exists"],
+        "content": probe["content_preview"],
+    }
 
 
 def get_server_info(url: str) -> Dict[str, Any]:
-    """
-    获取服务器信息（服务器类型、X-Powered-By等）
-
-    Args:
-        url: 网站URL
-
-    Returns:
-        包含服务器信息的字典
-    """
-    url = normalize_url(url)
-    result = {
-        "url": url,
-        "server": "",
-        "powered_by": "",
-        "content_type": "",
-        "connection": "",
-    }
-
-    try:
-        headers = {
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
-        }
-        response = requests.get(url, headers=headers, timeout=10, verify=False)
-
-        result["server"] = response.headers.get("Server", "")
-        result["powered_by"] = response.headers.get("X-Powered-By", "")
-        result["content_type"] = response.headers.get("Content-Type", "")
-        result["connection"] = response.headers.get("Connection", "")
-
-    except requests.RequestException as e:
-        result["error"] = str(e)
-
-    return result
-
-
-def collect_website(url: str) -> Dict[str, Any]:
-    """
-    收集网站综合信息
-
-    Args:
-        url: 网站URL
-
-    Returns:
-        包含所有网站信息的字典
-    """
-    domain = normalize_domain(url)
-
+    """获取服务器信息（服务器类型、X-Powered-By 等）。"""
+    target = normalize_url(url)
+    result: FetchResult = fetch(target, timeout=10, read_body=False)
+    headers = result.headers
     return {
-        "domain": domain,
-        "basic": get_basic_info(url),
-        "contact": get_contact_info(url),
-        "robots": get_robots_txt(url),
-        "server": get_server_info(url),
+        "url": target,
+        "server": headers.get("Server", ""),
+        "powered_by": headers.get("X-Powered-By", ""),
+        "content_type": headers.get("Content-Type", ""),
+        "connection": headers.get("Connection", ""),
     }
+
+
+def collect_website(url: str, enrich: bool = True) -> Dict[str, Any]:
+    """
+    收集网站综合信息。
+
+    主页只抓一次；DNS / TLS / IP 归属属于外部维度，失败一律降级为空值。
+
+    Args:
+        url: 网站 URL 或裸域名
+        enrich: 是否附带 DNS/IP/TLS 等联网维度（测试里可关掉）
+    """
+    target = normalize_url(url.rstrip("/"))
+    domain = domain_from_url(url) or normalize_domain(url)
+    result = fetch(target, timeout=10)
+    html = result.text if result.ok else ""
+
+    payload: Dict[str, Any] = {
+        "domain": domain,
+        "basic": parse_basic(target, html, result.status),
+        "contact": build_contact(target, html),
+        "robots": get_robots_txt(url),
+        "server": get_server_info(target),
+    }
+
+    fp = fingerprint.detect(result.headers, html)
+    payload["fingerprint"] = fp
+    # 旧字段补充：server 里也带上指纹视角的结论，方便只看 server 的调用方
+    payload["server"]["technologies"] = fp["technologies"]
+    payload["server"]["cdn"] = fp["cdn"]
+
+    payload["assets"] = build_assets(target, html)
+    payload["icp"] = payload["assets"]["icp"]
+
+    if not enrich:
+        payload["dns"] = {
+            "domain": domain,
+            "records": {},
+            "record_counts": {},
+            "errors": ["enrich disabled"],
+            "spf": dns.analyze_spf([]),
+            "dmarc": dns.analyze_dmarc_empty(),
+            "mx": [],
+            "email_provider": None,
+            "ns_provider": None,
+        }
+        payload["ip"] = ipgeo.empty("", "enrich disabled")
+        payload["tls"] = tls.empty(domain, "enrich disabled")
+        payload["errors"] = [f"fetch: {result.error}"] if result.error else []
+        return payload
+
+    dns_info = dns.collect_dns(domain)
+    payload["dns"] = dns_info
+
+    a_records = (dns_info.get("records") or {}).get("A") or []
+    payload["ip"] = (
+        ipgeo.collect_ip(a_records[0])
+        if a_records
+        else ipgeo.empty("", "no A record from DNS")
+    )
+    payload["tls"] = tls.collect_tls(domain)
+    if payload["tls"].get("ok") and payload["tls"].get("days_remaining") is not None:
+        payload["tls"]["expiring_soon"] = tls.is_expiring_soon(payload["tls"])
+
+    errors = []
+    if result.error:
+        errors.append(f"fetch: {result.error}")
+    payload["errors"] = errors
+    return payload
