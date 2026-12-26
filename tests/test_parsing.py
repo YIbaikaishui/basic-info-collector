@@ -106,18 +106,57 @@ def test_extract_icp(demo_html):
 
 
 @pytest.mark.parametrize(
-    "text, expected_kind",
+    "text, expected_kind, expected_number",
     [
-        ("京ICP备12345678号", "icp"),
-        ("粤ICP备1234567号-2", "icp"),
-        ("京公网安备11000002000001号", "police"),
-        ("ICP证12345678号", "license"),
+        ("京ICP备12345678号", "icp", "京ICP备12345678号"),
+        ("粤ICP备1234567号-2", "icp", "粤ICP备1234567号-2"),
+        ("京公网安备11000002000001号", "police", "京公网安备11000002000001号"),
+        ("ICP证12345678号", "license", "ICP证12345678号"),
+        # 其他省份简称 + 边界位数
+        ("新ICP备2024000001号", "icp", "新ICP备2024000001号"),
+        ("藏ICP备12345678号-10", "icp", "藏ICP备12345678号-10"),
+        ("沪公网安备12345678号", "police", "沪公网安备12345678号"),
+        ("粤公网安备44010602000001号", "police", "粤公网安备44010602000001号"),
+        ("浙ICP证123456789012号", "license", "浙ICP证123456789012号"),
     ],
 )
-def test_extract_icp_kinds(text, expected_kind):
-    result = site_assets.extract_icp(f"<p>{text}</p>")
-    assert result is not None
-    assert result["kind"] == expected_kind
+def test_extract_icp_kinds(text, expected_kind, expected_number):
+    result = site_assets.extract_icp(f"<p>备案号：{text}。</p>")
+    assert result == {"number": expected_number, "kind": expected_kind}
+
+
+def test_all_31_province_abbreviations_supported():
+    provinces = "京津冀晋蒙辽吉黑沪苏浙皖闽赣鲁豫鄂湘粤桂琼川贵云藏陕甘青宁新渝"
+    assert len(provinces) == 31
+    for province in provinces:
+        result = site_assets.extract_icp(f"<p>{province}ICP备12345678号</p>")
+        assert result == {"number": f"{province}ICP备12345678号", "kind": "icp"}
+
+
+def test_police_filing_requires_hao_suffix():
+    # 「号」必选，且后面不能紧跟数字
+    assert site_assets.extract_icp("<p>京公网安备11000002000001</p>") is None
+    assert site_assets.extract_icp("<p>京公网安备" + "1" * 19 + "号</p>") is None
+    assert site_assets.extract_icp("<p>京ICP备" + "1" * 11 + "号</p>") is None
+    assert site_assets.extract_icp("<p>京ICP证" + "1" * 13 + "号</p>") is None
+
+
+def test_icp_license_not_truncated():
+    result = site_assets.extract_icp("<p>京ICP证B2A1B2C3D4E5号</p>")
+    assert result == {"number": "京ICP证B2A1B2C3D4E5号", "kind": "license"}
+
+
+def test_extract_icp_picks_earliest_match_in_text():
+    both = "<p>京ICP备12345678号 京公网安备11000002000001号</p>"
+    assert site_assets.extract_icp(both) == {
+        "number": "京ICP备12345678号",
+        "kind": "icp",
+    }
+    reversed_order = "<p>京公网安备11000002000001号 京ICP备12345678号</p>"
+    assert site_assets.extract_icp(reversed_order) == {
+        "number": "京公网安备11000002000001号",
+        "kind": "police",
+    }
 
 
 def test_extract_icp_absent_returns_none(example_html):

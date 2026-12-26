@@ -10,11 +10,12 @@
 {"status": "success" | "error", "command": "collect <kind>" | "doctor", "data": { ... }}
 ```
 
-- `status: "success"`——命令已执行。采集失败仍是 `success`，原因在 `data.error`（whois / ip / tls）或 `data.errors`（website / dns / dossier）。
-- `status: "error"`——参数问题（未知 collect 类型、缺少必填参数、非法 `--format`、`--save` 写失败）。形状为 `{"status": "error", "message": "..."}`，没有 `command` / `data`。
-- 非法选项**值**（如 `--port abc`）仍由 argparse 处理：`SystemExit(2)`，usage 输出到 stderr，不输出 JSON。调用前请自行校验选项值。
+- `status: "success"`——命令已执行。采集失败仍是 `success`，原因在 `data.error`（whois / ip / tls / phone）或 `data.errors`（website / dns / dossier）。
+- `status: "error"`——参数问题（未知 collect 类型、缺少子命令或必填参数、非法 `--format` / `--lang`、未知选项、非法 `--port`、缺失选项值、`--save` 写失败）。形状为 `{"status": "error", "message": "..."}`，没有 `command` / `data`，消息为中文，**exit 0**，不向 stderr 输出 usage。
+- `--port` 校验 1–65535 的整数；`--port abc`、`--port 0`、`--port 65536` 都返回 JSON error 且 exit 0。
+- `--help` 保持 argparse 的正常行为：打印帮助并 exit 0。
 - 不要用进程退出码判断失败，解析 stdout 的 `status`。`doctor` 恒返回 `status: "success"` 且 exit 0。
-- `--compact`（可放在子命令前，或放在 `doctor` / `collect dossier` 上）把 JSON 信封压成单行（`separators=(",", ":")`）。
+- `--compact` 可放在命令任意位置（`--compact collect ip 1.1.1.1`、`collect --compact ip 1.1.1.1`、`collect ip 1.1.1.1 --compact` 均可），把 JSON 信封（含错误输出）压成单行（`separators=(",", ":")`）。`main()` 每次调用先重置该状态，同进程多次调用不串。
 - `collect dossier --format md` 是 JSON 信封的唯一例外：stdout 输出 Markdown 报告（见下文）。`--save <path>` 把完全相同的内容（JSON 信封或 Markdown）写入指定文件；不带 `--save` 不写任何文件。
 
 ## 各采集器结构
@@ -31,15 +32,18 @@
 | `robots` | 旧视图 `{url, exists, content}`——与 `assets.robots` 是同一次探测 |
 | `server` | `{url, server, powered_by, content_type, connection, technologies[], cdn}`——取自主页响应头 |
 | `fingerprint` | `{technologies: [{name, category, evidence[]}], by_category{category: [names]}, server, powered_by, cdn, cms, framework}` |
-| `assets.robots` | `{url, exists, status, sitemap_urls[], disallow_all, content_preview, error}` |
-| `assets.sitemap` | `{exists, url, is_index, url_count_sampled, checked[{url, status, exists}], error}` |
-| `assets.favicon` | `{url, status, content_type, bytes, sha256, md5, base64, checked[], error}`——仅 ≤ 16 KB 的图标带 `base64`；找不到时 `error: "no favicon found"` |
-| `assets.icp` | `{number, kind}`，`kind` 为 `icp \| police \| license`，或 `null` |
+| `assets.robots` | `{url, exists, state, status, sitemap_urls[], disallow_all, content_preview, error}`——`disallow_all` 仅当 `User-agent: *` 分组内出现 `Disallow: /` 时为真（`BadBot` 等单爬虫组不误报） |
+| `assets.sitemap` | `{exists, state, url, is_index, url_count_sampled, checked[{url, status, exists, state, error?, skip?}], error}`——每个候选都保留自己的三态 |
+| `assets.favicon` | `{url, exists, state, status, content_type, bytes, sha256, md5, base64, checked[], error}`——仅 ≤ 16 KB 的图标带 `base64`；全部候选明确不是图标时 `exists: false, state: "absent", error: "no favicon found"`；有候选被拦/5xx/超时时 `exists: null, state: "unknown", error: "favicon fetch failed: ..."` |
+| `assets.icp` | `{number, kind}`，`kind` 为 `icp \| police \| license`，或 `null`；返回完整备案号（如 `京公网安备11000002000001号`），`号` 必选不截断，31 个省级简称全覆盖 |
 | `icp` | 与 `assets.icp` 相同 |
 | `dns` | 与 `collect dns` → `data.dns` 同结构 |
 | `ip` | 与 `collect ip` → `data.ip` 同结构 |
 | `tls` | 与 `collect tls` → `data.tls` 同结构（解析成功时追加 `expiring_soon`） |
-| `errors` | 列表，如主页抓取失败时的 `"fetch: <reason>"` |
+| `errors` | 列表：主页抓取失败 `"fetch: <reason>"` + 站点资产 unknown 错误（`robots: ...` / `sitemap: ...` / `favicon: ...`） |
+| `asset_errors` | 上述 errors 中属于站点资产 unknown 的子集 |
+
+三态语义（robots / sitemap / favicon 统一）：`exists: true` + `state: "found"` 明确拿到；`exists: false` + `state: "absent"` 仅限明确 404/410，或 2xx 但内容确定不是目标资源（sitemap 非 sitemap 内容、favicon 非图片内容）；`exists: null` + `state: "unknown"` 表示 401/403/429/5xx、超时、连接失败、非法响应，此时 `error` 非空，**绝不当成"不存在"**。
 
 `--no-enrich` 只跳过 DNS/IP/TLS：`dns` / `ip` / `tls` 保留空结构，原因写为 `"enrich disabled"`（`dns.errors`、`ip.error`、`tls.error`）；同站 robots / sitemap / favicon 仍会请求。主页只请求一次、robots.txt 只请求一次，`robots`、`server`、`assets` 复用这两次结果。
 
@@ -79,22 +83,25 @@
 
 - `trusted: false` 且 `ok: true` 表示证书已读到但未通过校验。
 - `not_before` / `not_after` 是带 `+00:00` 的 UTC ISO 字符串；`days_remaining` 为整数或 `null`。
+- `--port` 必须是 1–65535 的整数；CLI 层非法值返回 JSON error，`collect_tls()` 直接传非法端口也会返回 `ok: false` + 错误原因。
 
 ### `collect phone <url>`
 
-`data = {"url": <输入>, "phones": [...], "count": <n>}`——页面 HTML 中找到的手机号与固话。
+`data = {"url": <输入>, "phones": [...], "count": <n>, "ok": <bool>, "error": <str|null>}`——页面 HTML 中找到的手机号与固话。抓取失败（超时、连接失败、HTTP 非 2xx）时 `ok: false`、`error` 写清原因、`phones` 为空，不会把"没抓到页面"伪装成"页面没有电话"。
 
 ### `collect account <platform> <username> [--probe]`
 
-`data = {"platform", "username", "validated", "probe": {...}}`
+`data = {"platform", "username", "validated", "validation_error"?, "probe": {...}}`
 
-- 不带 `--probe`：不联网；`probe = {"checked": false, "signal": "not-requested", "exists": null}`；`platform` 可以是任意非空字符串。
-- 带 `--probe`：`probe` 键为 `platform, username, profile_url, exists (true|false|null), signal, checked, error, profile{}`。
+- 格式校验统一走 `probe.validate_username(platform, username)`：先归一化平台名/别名；`github` 按 GitHub 用户名规则（1–39 位字母数字或单个连字符，不能以连字符开头/结尾，不能连续连字符），`zhihu` token 不能含空白或 `/`，`bilibili`/`juejin`/`weibo` 必须数字 UID；未知平台 `validated: false`、`validation_error: "unsupported platform"`。非法时 `data.validation_error` 给出原因。
+- 不带 `--probe`：不联网；`probe = {"checked": false, "signal": "not-requested", "exists": null}`。
+- 带 `--probe`：`probe` 键为 `platform, username, profile_url, exists (true|false|null), signal, checked, error, profile{}`；`validated` 与 `probe.signal == "invalid"` 一致（格式非法时探测不发请求，两者同时判否）。
 - 支持的平台：`github`、`zhihu`、`bilibili`、`juejin`、`weibo`；别名包括 `gh`、`知乎`、`微博`、`掘金`、`b站`、`哔哩哔哩`。
-- `bilibili` 需要数字 UID。`juejin` 与 `weibo` 目前没有可靠的匿名信号，返回 `exists: null` 并附原因。
+- 可靠存在性探测：`github`（REST API 200/404）、`bilibili`（需数字 UID；code 0 / -404 / 其余 unknown）、`zhihu`（200 存在；HTTP 500 仅当响应体明确给出「用户不存在」业务码/消息时才 `exists: false`，空 body 或普通 500 返回 `exists: null, signal: "http-500"` + `error`）。
+- `juejin` 与 `weibo` 只做格式校验：不发无法稳定判读的请求，返回 `checked: false, exists: null, signal: "no-public-signal"` 并附 `error`。
 - 不支持的平台 → `signal: "unsupported"` 并带 `error`。被拦或限流的响应保持 `exists: null`，绝不报成 `false`。
 
-### `collect dossier <domain> [--format json|md] [--save <path>] [--dkim] [--compact]`
+### `collect dossier <domain> [--format json|md] [--lang zh|en] [--save <path>] [--dkim] [--compact]`
 
 一次成型的尽调包。`command` 为 `"collect dossier"`。
 
@@ -119,7 +126,7 @@
 | 状态 | 含义 |
 |---|---|
 | `ok` | 干净采集完成 |
-| `partial` | 可用但有保留：website HTTP ≥ 400、DNS 部分查询失败但拿到了记录、WHOIS 没有返回可用字段、TLS 证书读到但不受信任 |
+| `partial` | 可用但有保留：website HTTP ≥ 400、主页 2xx 但站点资产（robots/sitemap/favicon）有 unknown、DNS 部分查询失败但拿到了记录、WHOIS 没有返回可用字段、TLS 证书读到但不受信任 |
 | `error` | 未采到：抓取失败（`fetch: ...`）、所有 DoH 查询失败、WHOIS 返回 `error`（如 `timed out`）、归属服务全失败、TLS 握手失败，或 website 任务抛异常 |
 | `skipped` | 主动未尝试：DNS 无 A 记录（或关闭了 enrich）时跳过 IP；关闭 enrich 时跳过 TLS |
 
@@ -132,7 +139,11 @@
 - 若 website 任务抛异常，`dns` / `ip` / `tls` 会独立采集以保住其他维度；`website` 为 `null`，其维度为 `error`。
 - `--dkim` 只探测常见 selector（`default`、`google`、`s1`、`s2`——4 次 DoH 查询），结果并入 `dns.dkim_selectors`（以及 `website.dns`），不重跑整轮 DNS。
 
-`--format md`：打印确定性 Markdown 报告（同输入同输出，无时间戳），含维度状态表、已确认事实表（`Dimension | Field | Value | Source`，Source 是 `website.basic.title` 这样的字段路径）、推断表、`## 未能确认 / Unverified` 小节，以及带计数的 `## Summary` 页脚。模板与规则见 [报告模板](report-template.md)。`--save <path>` 把同样文本写到 `<path>`（自动创建父目录）并照常打印到 stdout；写失败返回 `status: "error"`。
+`--format md`：打印确定性 Markdown 报告（同输入同输出，无时间戳），**默认中文**（`--lang zh`），可用 `--lang en` 切回英文。报告含维度状态表（`维度 | 状态 | 来源 | 原因`）、已确认事实表（`维度 | 字段 | 值 | 来源`，Source 是 `website.basic.title` 这样的字段路径）、推断表、`## 未能确认` 小节，以及带计数的 `## 摘要` 页脚；布尔渲染为 `是/否`（英文 `yes/no`），字段路径与原始采集值保持原样。模板与规则见 [报告模板](report-template.md)。`--save <path>` 把同样文本写到 `<path>`（自动创建父目录）并照常打印到 stdout；写失败返回 `status: "error"`。
+
+报告只把非 null 的 `exists` 写入已确认事实；`exists: null`（`state: "unknown"`）的 robots / sitemap / favicon 进入 `## 未能确认`。只有主页 2xx 且没有主页抓取错误时，才声明"首页未发现邮箱/电话/ICP 备案号"。
+
+安全转义：采集值是不可信数据，Markdown 表格单元格与内联标题里的 `<`、`>`、`&` 转成 HTML 实体（`&lt;` `&gt;` `&amp;`），`|` 转义为 `\|`，换行折叠为空格，单元格超过 200 字符截断；标题中的 `domain` / `target` 同样转义，反引号替换为单引号防止逃逸代码段。
 
 `--format json`（默认）：标准 JSON 信封。`--save <path>` 把同样的 JSON 文本写到 `<path>`。
 
@@ -180,9 +191,9 @@
 ## 设计取舍
 
 - **一条命令多个维度，代价是多次请求。** `collect website` 只抓一次主页，从该响应派生基础信息 / 联系方式 / 指纹 / 响应头；robots.txt 只请求一次（旧 `robots` 字段与 `assets.robots` 共用）；随后对同站 sitemap / favicon 发 GET，并另做 DNS / IP / TLS 查询。每次运行是一小把请求而不是一个；`--no-enrich` 去掉 DNS/IP/TLS，但 robots / sitemap / favicon 仍会请求。
-- **失败是数据，不是异常。** 目标被拦或不可达仍返回 `status: "success"`，原因落在 `data.error`（website / dns 为 `data.errors`）。未知 collect 类型或缺必填参数返回 JSON 形式的 `status: "error"`；非法选项**值**（如 `--port abc`）仍经 argparse 以 usage 到 stderr 退出。
+- **失败是数据，不是异常。** 目标被拦或不可达仍返回 `status: "success"`，原因落在 `data.error`（website / dns / phone 为 `data.errors` 等）。未知 collect 类型、缺必填参数、未知选项、非法选项值（如 `--port abc`）一律返回 JSON 形式的 `status: "error"` 且 exit 0，不把 usage 泼到 stderr；`--help` 正常退出。
 - **用 DNS over HTTPS 而非 dnspython**——不多加依赖、返回结构化 JSON，也能在把系统解析器改写成 fake-IP 的代理/隧道环境里工作。
-- **探测是可选的，而且诚实。** `--probe` 只发匿名 GET，从不登录、不绕验证，信号不明时报 `unknown` 加原因，而不是把"被拦"说成"不存在"。
-- **Dossier 复用已有工作并逐维度报状态。** `collect dossier` 只调用一次 `collect website` 并复用其 DNS / IP / TLS，并发跑 WHOIS，把每个维度标为 `ok` / `partial` / `error` / `skipped` 并附原因；WHOIS 超时或 DoH 端点被拦只降级对应维度。`--format md` 以确定性方式渲染同一份数据（无时间戳），事实与推断分表，并有显式的"未能确认 / Unverified"小节；`--save <path>` 是唯一的写文件方式。
+- **探测是可选的，而且诚实。** `--probe` 只发匿名 GET，从不登录、不绕验证，信号不明时报 `unknown` 加原因，而不是把"被拦"说成"不存在"；格式校验与探测共用 `validate_username`，juejin / weibo 只做格式校验、不发无法稳定判读的请求。
+- **Dossier 复用已有工作并逐维度报状态。** `collect dossier` 只调用一次 `collect website` 并复用其 DNS / IP / TLS，并发跑 WHOIS，把每个维度标为 `ok` / `partial` / `error` / `skipped` 并附原因；WHOIS 超时或 DoH 端点被拦只降级对应维度。`--format md` 以确定性方式渲染同一份数据（无时间戳，默认中文、`--lang en` 英文），事实与推断分表，并有显式的"未能确认"小节；`--save <path>` 是唯一的写文件方式。
 - **Doctor 先诊断，再归咎工具。** `doctor` 离线运行且恒 exit 0；每项检查给出 `ok` / `degraded` / `off` / `error` 与简短 detail，单项失败不会中断报告，环境变量密钥会从 detail 中脱敏；`--probe` 追加 DoH、ip-api/ipinfo、WHOIS:43 与 TLS 的实测。
 - **只写 stdout。** 所有结果以 JSON 输出到 stdout（`--compact` 为单行），stderr 留给进度噪声，输出可直接管道给 `jq`。

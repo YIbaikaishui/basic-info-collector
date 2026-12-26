@@ -14,9 +14,9 @@
 本项目的不同之处——不夸大：
 
 - **契约优先，而非覆盖面。** 每条命令都输出同样的三键 JSON（`status` / `command` / `data`），采集失败仍是 `success`，原因写在 `data.error`。这是为脚本与 Agent 解析而设计的，不是给人做人工调查用的。另外四个是调查员工具，输出更丰富、更大。
-- **零配置。** 两个 pip 依赖，无 API key、无账号、无需自建服务。theHarvester 与 SpiderFoot 要发挥完整能力都需要 key 或一套运行中的栈。
+- **零配置。** 两个必需 pip 依赖（`requests`、`python-whois`；可选 `cryptography` 解码过期/自签证书 DER），无 API key、无账号、无需自建服务。theHarvester 与 SpiderFoot 要发挥完整能力都需要 key 或一套运行中的栈。
 - **单目标、一次成型。** 每次调用一个域名 / URL / IP / 主机 / 账号。没有爬取图、没有关联引擎、没有跨次状态、没有数据库、没有 UI、没有 REST API——而 SpiderFoot 与 theHarvester 恰恰就是围绕这些构建的。
-- **账号探测刻意保持很小。** `--probe` 覆盖 5 个平台（github、zhihu、bilibili、juejin、weibo），且默认关闭；holehe 与 sherlock 分别覆盖 120+ 与 400+。对 juejin 与 weibo，本项目目前返回 `unknown` 而不是猜测，因为没有可靠的匿名信号。
+- **账号探测刻意保持很小。** `--probe` 覆盖 5 个平台的格式校验（github、zhihu、bilibili、juejin、weibo），且默认关闭；可靠的存在性信号只来自 github、bilibili（数字 UID）与 zhihu（仅响应体明确「用户不存在」业务码时判不存在），juejin 与 weibo 只做格式校验并诚实返回 `exists: null, signal: "no-public-signal"`，而不是猜测；holehe 与 sherlock 分别覆盖 120+ 与 400+。
 - **明确不做：** 不接社工库/泄露数据源，不做撞库或账号爆破，不绕验证码或挑战，不做子域名爆破。`--probe` 只发匿名 GET，从不登录。
 
 需要如实说明的边界：

@@ -352,35 +352,45 @@ def test_markdown_report_structure_and_determinism(router, demo_html, monkeypatc
     assert markdown.endswith("\n")
     assert not markdown.endswith("\n\n")
 
-    assert "# Due Diligence Report: demo.example.org" in markdown
+    assert "# 尽调报告：demo.example.org" in markdown
+    assert "basic-info-collector 1.4.0 (dossier)" in markdown
     # 维度状态表
-    assert "| Dimension | Status | Source | Reason |" in markdown
+    assert "| 维度 | 状态 | 来源 | 原因 |" in markdown
     assert "| website | OK | https://demo.example.org | - |" in markdown
     assert "| dns | OK | https://cloudflare-dns.com/dns-query | - |" in markdown
     assert "| whois | OK | whois | - |" in markdown
     assert "| ip | OK | ip-api | - |" in markdown
     assert "| tls | OK | tls | - |" in markdown
     # 已确认事实 + 字段来源路径
-    assert "## Confirmed facts" in markdown
+    assert "## 已确认事实" in markdown
+    assert "| 维度 | 字段 | 值 | 来源 |" in markdown
     assert "| website | basic.title | 示例科技 - 企业官网 | `website.basic.title` |" in markdown
     assert "`dns.records.A`" in markdown
     assert "`whois.registrar`" in markdown
     assert "`ip.asn`" in markdown
     assert "`tls.issuer`" in markdown
+    # 布尔值渲染为 是/否
+    assert "| dns | spf.present | 是 | `dns.spf.present` |" in markdown
+    assert "| tls | is_expired | 否 | `tls.is_expired` |" in markdown
     # 推断分栏
-    assert "## Inferences" in markdown
-    assert "Email provider inferred from MX records: Google Workspace" in markdown
-    assert "DNS host inferred from NS records: Cloudflare" in markdown
+    assert "## 推断（派生解读，未经独立验证）" in markdown
+    assert "| 维度 | 推断 | 依据 |" in markdown
+    assert "由 MX 记录推断的邮件服务商：Google Workspace" in markdown
+    assert "由 NS 记录推断的 DNS 托管商：Cloudflare" in markdown
     # 未能确认小节
-    assert "## 未能确认 / Unverified" in markdown
-    assert "whois.emails: not returned by the registry" in markdown
+    assert "## 未能确认" in markdown
+    assert "whois.emails：注册局未返回" in markdown
     # 页脚计数
-    assert "## Summary" in markdown
-    assert "Dimensions: 5 total - 5 ok, 0 partial, 0 error, 0 skipped" in markdown
-    assert "Confirmed facts: " in markdown
-    assert "Inferences: " in markdown
-    assert "Unverified items: " in markdown
-    assert "Collection errors: 0" in markdown
+    assert "## 摘要" in markdown
+    assert "维度：共 5 个（ok 5 / partial 0 / error 0 / skipped 0）" in markdown
+    assert "已确认事实：" in markdown
+    assert "推断：" in markdown
+    assert "未能确认项：" in markdown
+    assert "采集错误：0" in markdown
+    # 默认中文报告不含英文旧版标题
+    assert "Due Diligence Report" not in markdown
+    assert "Confirmed facts" not in markdown
+    assert "Dimension | Status" not in markdown
 
 
 # ---- CLI ---------------------------------------------------------------------
@@ -400,7 +410,7 @@ def test_cli_dossier_json_envelope(monkeypatch):
 def test_cli_dossier_missing_target_returns_error(monkeypatch):
     code, payload = run_cli(monkeypatch, ["collect", "dossier"])
     assert code == 0
-    assert payload == {"status": "error", "message": "dossier requires a domain"}
+    assert payload == {"status": "error", "message": "dossier 需要提供域名"}
 
     code, payload = run_cli(monkeypatch, ["collect", "dossier", "   "])
     assert payload["status"] == "error"
@@ -456,10 +466,10 @@ def test_cli_dossier_markdown_stdout_and_save(router, demo_html, monkeypatch, tm
     assert code == 0
     stdout = capsys.readouterr().out
     assert stdout == save_path.read_text(encoding="utf-8")
-    assert "# Due Diligence Report: demo.example.org" in stdout
-    assert "| Dimension | Status | Source | Reason |" in stdout
-    assert "未能确认 / Unverified" in stdout
-    assert "Dimensions: 5 total - 5 ok" in stdout
+    assert "# 尽调报告：demo.example.org" in stdout
+    assert "| 维度 | 状态 | 来源 | 原因 |" in stdout
+    assert "未能确认" in stdout
+    assert "维度：共 5 个（ok 5" in stdout
 
 
 def test_cli_dossier_json_save(router, demo_html, monkeypatch, tmp_path, capsys):
@@ -496,7 +506,7 @@ def test_cli_dossier_save_failure_returns_error(monkeypatch, tmp_path):
     )
     assert code == 0
     assert payload["status"] == "error"
-    assert "failed to save report" in payload["message"]
+    assert "保存报告失败" in payload["message"]
 
 
 def test_cli_dossier_compact_is_single_line(monkeypatch, capsys):
@@ -515,3 +525,226 @@ def test_cli_dossier_compact_is_single_line(monkeypatch, capsys):
     lines = [line for line in capsys.readouterr().out.splitlines() if line.strip()]
     assert len(lines) == 1
     assert json.loads(lines[0])["status"] == "success"
+
+    # --compact 放在 collect 与 dossier 之间也要生效
+    code = cli.main(["collect", "--compact", "dossier", "example.com"])
+    assert code == 0
+    lines = [line for line in capsys.readouterr().out.splitlines() if line.strip()]
+    assert len(lines) == 1
+    assert json.loads(lines[0])["status"] == "success"
+
+
+# ---- 中文报告 / 语言切换 / 安全转义 ------------------------------------------
+
+
+def test_markdown_english_lang_keeps_english_report(router, demo_html, monkeypatch):
+    wire_ok_site(router, demo_html, monkeypatch)
+    data = dossier_module.collect_dossier("demo.example.org")
+
+    english = dossier_module.render_markdown(data, lang="en")
+    assert english.startswith("# Due Diligence Report: demo.example.org")
+    assert "## Confirmed facts" in english
+    assert "| dns | spf.present | yes | `dns.spf.present` |" in english
+    assert "Dimensions: 5 total - 5 ok, 0 partial, 0 error, 0 skipped" in english
+    assert "已确认事实" not in english
+
+    # 中文与英文都保持确定性
+    assert english == dossier_module.render_markdown(data, lang="en")
+    assert dossier_module.render_markdown(data, lang="zh") == dossier_module.render_markdown(data)
+
+
+def test_cli_dossier_lang_flag(monkeypatch, capsys):
+    monkeypatch.setattr(
+        dossier_module, "collect_dossier", lambda target, with_dkim=False: minimal_dossier()
+    )
+    code = cli.main(["collect", "dossier", "example.com", "--format", "md", "--lang", "en"])
+    assert code == 0
+    out = capsys.readouterr().out
+    assert "# Due Diligence Report: example.com" in out
+
+    code = cli.main(["collect", "dossier", "example.com", "--format", "md", "--lang", "fr"])
+    assert code == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["status"] == "error"
+    assert "--lang" in payload["message"]
+
+
+def test_markdown_escapes_malicious_target_and_html_title():
+    data = minimal_dossier()
+    data["target"] = "evil<script>alert(1)</script>"
+    data["domain"] = "exa<mple>.com & `x`"
+    data["website"] = {
+        "basic": {
+            "url": "https://evil.example",
+            "status_code": 200,
+            "title": "Hello <script>alert(1)</script> | a\nb",
+            "description": "A & B > C",
+        },
+        "contact": {"emails": ["ops@evil.example"], "phones": [], "addresses": []},
+        "server": {"server": "nginx | proxy"},
+        "robots": {"exists": True, "content": ""},
+        "assets": {
+            "robots": {"exists": True, "state": "found", "error": None},
+            "sitemap": {"exists": False, "state": "absent", "error": None},
+            "favicon": {"exists": False, "state": "absent", "error": "no favicon found"},
+        },
+        "icp": None,
+        "errors": [],
+        "asset_errors": [],
+    }
+
+    markdown = dossier_module.render_markdown(data)
+
+    assert "<script>" not in markdown
+    assert "evil&lt;script&gt;alert(1)&lt;/script&gt;" in markdown
+    assert "exa&lt;mple&gt;.com &amp; 'x'" in markdown
+    # 标题里的 HTML 被实体转义，管道被转义，换行折叠成单行
+    assert "Hello &lt;script&gt;alert(1)&lt;/script&gt; \\| a b" in markdown
+    assert "A &amp; B &gt; C" in markdown
+    assert "nginx \\| proxy" in markdown
+    row = next(line for line in markdown.splitlines() if "basic.title" in line)
+    # 转义后的 \| 不算列分隔符：仍是 4 列 / 5 个分隔管道
+    assert row.replace("\\|", "").count("|") == 5
+
+
+def test_cell_truncates_and_keeps_entities_intact():
+    long_text = "x" * 400
+    cell = dossier_module._cell(long_text)
+    assert len(cell) == 200
+    assert cell.endswith("...")
+    assert dossier_module._cell(True) == "是"
+    assert dossier_module._cell(False) == "否"
+    assert dossier_module._cell(True, "en") == "yes"
+    assert dossier_module._cell("a|b\nc") == "a\\|b c"
+    assert dossier_module._cell("`code`") == "`code`"
+    assert dossier_module._cell("<b>&</b>") == "&lt;b&gt;&amp;&lt;/b&gt;"
+
+
+def test_unknown_assets_are_not_confirmed_facts():
+    data = minimal_dossier()
+    data["website"] = {
+        "basic": {"url": "https://x.example", "status_code": 200, "title": "X"},
+        "contact": {"emails": [], "phones": [], "addresses": []},
+        "server": {},
+        "robots": {"exists": None, "content": ""},
+        "assets": {
+            "robots": {"exists": None, "state": "unknown", "error": "HTTP 403"},
+            "sitemap": {"exists": None, "state": "unknown", "error": "HTTP 500"},
+            "favicon": {
+                "exists": None,
+                "state": "unknown",
+                "error": "favicon fetch failed: Timeout: read timed out",
+            },
+        },
+        "icp": None,
+        "errors": ["robots: HTTP 403", "sitemap: HTTP 500", "favicon: favicon fetch failed: Timeout"],
+        "asset_errors": ["robots: HTTP 403", "sitemap: HTTP 500", "favicon: favicon fetch failed: Timeout"],
+    }
+
+    markdown = dossier_module.render_markdown(data)
+    facts_section = markdown.split("## 已确认事实", 1)[1].split("## 推断", 1)[0]
+    unverified_section = markdown.split("## 未能确认", 1)[1].split("## 摘要", 1)[0]
+
+    assert "robots.exists" not in facts_section
+    assert "assets.sitemap.exists" not in facts_section
+    assert "website.robots：无法确认 - HTTP 403" in unverified_section
+    assert "website.assets.sitemap：无法确认 - HTTP 500" in unverified_section
+    assert "website.assets.favicon：无法确认 - favicon fetch failed" in unverified_section
+
+
+def test_no_contact_absence_claim_unless_homepage_is_2xx():
+    # 主页 404：不能说"首页未发现邮箱/电话"
+    data = minimal_dossier()
+    data["website"] = {
+        "basic": {"url": "https://x.example", "status_code": 404},
+        "contact": {"emails": [], "phones": [], "addresses": []},
+        "server": {},
+        "robots": {"exists": False, "content": ""},
+        "assets": {
+            "robots": {"exists": False, "state": "absent", "error": None},
+            "sitemap": {"exists": False, "state": "absent", "error": None},
+            "favicon": {"exists": False, "state": "absent", "error": "no favicon found"},
+        },
+        "icp": None,
+        "errors": [],
+        "asset_errors": [],
+    }
+    markdown = dossier_module.render_markdown(data)
+    assert "首页 HTML 中未发现邮箱" not in markdown
+    assert "首页 HTML 中未发现电话号码" not in markdown
+    assert "首页 HTML 中未发现 ICP 备案号" not in markdown
+
+    # 主页 200 且无主页抓取错误：才声明首页未发现
+    data["website"]["basic"]["status_code"] = 200
+    markdown = dossier_module.render_markdown(data)
+    assert "website.contact.emails：首页 HTML 中未发现邮箱" in markdown
+    assert "website.contact.phones：首页 HTML 中未发现电话号码" in markdown
+    assert "website.icp：首页 HTML 中未发现 ICP 备案号" in markdown
+
+    # 主页 200 但有主页抓取错误（fetch: ...）时同样不声明
+    data["website"]["errors"] = ["fetch: ConnectionError: boom"]
+    markdown = dossier_module.render_markdown(data)
+    assert "首页 HTML 中未发现邮箱" not in markdown
+
+
+# ---- 站点资产 unknown 对 dossier 的影响 ---------------------------------------
+
+
+def test_dossier_asset_unknown_makes_website_partial(router, monkeypatch):
+    router.add("https://demo.example.org", text="<html><title>X</title></html>")
+    router.add("https://demo.example.org/robots.txt", status=403)
+    router.add("https://demo.example.org/sitemap.xml", status=500)
+    router.add("https://demo.example.org/sitemap_index.xml", status=503)
+    for path in ("/favicon.ico", "/favicon.png", "/apple-touch-icon.png"):
+        router.add("https://demo.example.org" + path, status=503)
+    router.add_handler(doh_handler())
+    router.add_json(
+        "http://ip-api.com/json/1.2.3.4",
+        {"status": "success", "query": "1.2.3.4", "country": "United States", "as": "AS13335 CLOUDFLARENET"},
+    )
+    monkeypatch.setattr(whois_module, "collect_whois", fake_whois)
+    monkeypatch.setattr(tls_module, "collect_tls", fake_tls)
+
+    data = dossier_module.collect_dossier("demo.example.org")
+
+    website_dim = data["dimensions"]["website"]
+    assert website_dim["status"] == "partial"
+    assert "robots" in website_dim["reason"]
+    assert "sitemap" in website_dim["reason"]
+    assert "favicon" in website_dim["reason"]
+    assert data["summary"]["partial"] == 1
+    for name in ("dns", "whois", "ip", "tls"):
+        assert data["dimensions"][name]["status"] == "ok"
+
+    info = data["website"]
+    for prefix in ("robots:", "sitemap:", "favicon:"):
+        assert any(e.startswith(prefix) for e in info["asset_errors"])
+        assert any(e.startswith(prefix) for e in info["errors"])
+
+    markdown = dossier_module.render_markdown(data)
+    assert "| website | PARTIAL | https://demo.example.org |" in markdown
+
+
+def test_dossier_homepage_404_does_not_claim_no_contact_in_markdown(router, monkeypatch):
+    router.add("https://demo.example.org", status=404, text="not found")
+    router.add("https://demo.example.org/robots.txt", status=404)
+    router.add("https://demo.example.org/sitemap.xml", status=404)
+    router.add("https://demo.example.org/sitemap_index.xml", status=404)
+    for path in ("/favicon.ico", "/favicon.png", "/apple-touch-icon.png"):
+        router.add("https://demo.example.org" + path, status=404)
+    router.add_handler(doh_handler())
+    router.add_json(
+        "http://ip-api.com/json/1.2.3.4",
+        {"status": "success", "query": "1.2.3.4", "country": "United States", "as": "AS13335 CLOUDFLARENET"},
+    )
+    monkeypatch.setattr(whois_module, "collect_whois", fake_whois)
+    monkeypatch.setattr(tls_module, "collect_tls", fake_tls)
+
+    data = dossier_module.collect_dossier("demo.example.org")
+
+    assert data["dimensions"]["website"]["status"] == "partial"
+    assert "HTTP 404" in data["dimensions"]["website"]["reason"]
+    markdown = dossier_module.render_markdown(data)
+    unverified = markdown.split("## 未能确认", 1)[1].split("## 摘要", 1)[0]
+    assert "首页 HTML 中未发现邮箱" not in unverified
+    assert "首页 HTML 中未发现电话号码" not in unverified

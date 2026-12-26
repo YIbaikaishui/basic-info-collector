@@ -2,13 +2,15 @@
 共享工具函数
 """
 
+import ipaddress
 import re
 import threading
 import time
 from typing import Any, Dict, Iterable, Optional
+from urllib.parse import urlsplit
 
-# 域名/URL 处理
-_HOST_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*://")
+# 带 scheme 的输入，如 https://、HTTPS://、ftp://
+_SCHEME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*://")
 
 
 def format_field(field: Any) -> str:
@@ -30,40 +32,90 @@ def format_date(date_field: Any) -> str:
 
 
 def normalize_url(url: str) -> str:
-    """标准化URL，确保有协议前缀"""
-    url = url.strip()
+    """标准化 URL，确保有 http(s) 协议前缀（协议判断大小写无关）。"""
+    url = (url or "").strip()
     if not url:
         return ""
-    if not url.startswith(("http://", "https://")):
-        url = "https://" + url
-    return url
+    lowered = url.lower()
+    for scheme in ("https://", "http://"):
+        if lowered.startswith(scheme):
+            # 协议统一小写，其余部分原样保留
+            return scheme + url[len(scheme):]
+    if url.startswith("//"):
+        return "https:" + url
+    return "https://" + url
 
 
-def normalize_domain(domain: str) -> str:
-    """标准化域名，移除协议前缀"""
-    domain = domain.strip()
-    domain = re.sub(r"^https?://", "", domain)
-    domain = domain.rstrip("/")
-    return domain
+def _strip_scheme_prefix(raw: str) -> str:
+    """去掉开头的 scheme://（大小写无关）。"""
+    match = _SCHEME_RE.match(raw)
+    return raw[match.end():] if match else raw
+
+
+def _bare_ipv6(raw: str) -> str:
+    """裸 IPv6（可带方括号/端口）规范化成不带方括号的小写地址，否则返回空串。"""
+    candidate = raw
+    if candidate.startswith("["):
+        end = candidate.find("]")
+        if end == -1:
+            return ""
+        candidate = candidate[1:end]
+    try:
+        address = ipaddress.ip_address(candidate)
+    except ValueError:
+        return ""
+    return address.compressed.lower() if address.version == 6 else ""
 
 
 def domain_from_url(url: str) -> str:
     """
-    从任意输入中取出裸域名（host），去掉端口、路径、查询串。
+    从任意输入中取出裸主机名（host），去掉 userinfo、端口、方括号、路径、查询串。
 
-    ``https://example.com/a/b?x=1`` -> ``example.com``
+    - ``https://example.com/a/b?x=1`` -> ``example.com``
+    - ``https://user:pw@example.com:8443/a`` -> ``example.com``
+    - ``HTTPS://Example.COM`` -> ``example.com``
+    - ``https://[2001:db8::1]:8443/a`` -> ``2001:db8::1``
+    - 裸 ``2001:db8::1`` / ``[2001:db8::1]:8443`` -> ``2001:db8::1``
+
+    用 ``urllib.parse.urlsplit`` 解析：无 scheme 时补 ``//`` 让第一段成为 netloc，
+    再由 ``.hostname`` 统一去 userinfo/端口/方括号并小写。
     """
     raw = (url or "").strip()
     if not raw:
         return ""
-    raw = _HOST_RE.sub("", raw)
-    raw = raw.split("/", 1)[0]
-    raw = raw.split("?", 1)[0]
-    raw = raw.split("#", 1)[0]
-    raw = raw.rsplit("@", 1)[-1]  # 去掉 userinfo
-    if ":" in raw:
-        raw = raw.split(":", 1)[0]
-    return raw.lower()
+
+    # 裸 IPv6（无 scheme、无路径）无法直接放进 netloc，先单独识别
+    if _SCHEME_RE.match(raw) is None and "/" not in raw.replace("\\", "/"):
+        bare = _bare_ipv6(raw)
+        if bare:
+            return bare
+
+    if _SCHEME_RE.match(raw):
+        candidate = raw
+    elif raw.startswith("//"):
+        candidate = raw
+    else:
+        candidate = "//" + raw
+
+    try:
+        parsed = urlsplit(candidate)
+        host = parsed.hostname
+    except ValueError:
+        return ""
+    if not host:
+        return ""
+    return host.lower()
+
+
+def normalize_domain(domain: str) -> str:
+    """标准化域名：去掉协议、userinfo、端口、路径与方括号，统一小写。"""
+    raw = (domain or "").strip()
+    if not raw:
+        return ""
+    host = domain_from_url(raw)
+    if host:
+        return host
+    return _strip_scheme_prefix(raw).strip("/").lower()
 
 
 def base_url(url: str) -> str:

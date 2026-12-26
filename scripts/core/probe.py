@@ -5,18 +5,21 @@
 - 只发匿名 GET，不登录、不带 cookie、不绕验证码；
 - 每个平台单独降级：拿不到明确信号就返回 ``unknown`` 并写明原因，
   绝不把"被拦了"伪装成"不存在"；
+- 格式校验统一走 ``validate_username``：``collect account`` 与 ``--probe``
+  共用同一套规则，避免"格式校验说有效、探测说 invalid"的分裂；
 - 结果是可选的补充维度：``collect account`` 原有的 platform/username/validated
   字段保持不动，探测结果放在 ``probe`` 里。
 
 各平台信号说明：
 - github：REST API 200/404，最干净；
-- zhihu：``/api/v4/members/<token>`` 200 存在，500 表示查无此人
-  （知乎对未登录请求用 500 而不是 404），403/其他一律 unknown；
+- zhihu：``/api/v4/members/<token>`` 200 存在；HTTP 500 只有响应体明确给出
+  "用户不存在"业务码/消息时才判为不存在，空 body 或普通 500 一律 unknown；
 - bilibili：``/x/web-interface/card?mid=<uid>``，code=0 存在、-404 不存在、
   其他（-412 风控等）unknown；用户名要先转 UID 才能用；
 - juejin：网页是前端渲染的空壳，任何 ID 都返回 200，
-  匿名接口也统一返回空用户，**没有可用的存在性信号**，所以只校验 URL 形态并标 unknown；
-- weibo：匿名访问会被 passport 跳转/432 拦截，拿不到稳定信号，同样标 unknown。
+  匿名接口也统一返回空用户，**没有可用的存在性信号**，只做格式校验并标 unknown；
+- weibo：匿名访问会被 passport 跳转/432 拦截，拿不到稳定信号，
+  不发无法稳定判读的请求，只做格式校验并标 ``no-public-signal`` / unknown。
 """
 
 from __future__ import annotations
@@ -25,7 +28,7 @@ import re
 import time
 from typing import Any, Dict, Optional
 
-from .http import fetch, fetch_json
+from .http import fetch_json
 
 GITHUB_API = "https://api.github.com/users/{username}"
 ZHIHU_API = "https://www.zhihu.com/api/v4/members/{token}"
@@ -34,8 +37,76 @@ JUEJIN_URL = "https://juejin.cn/user/{uid}"
 WEIBO_URL = "https://weibo.com/{uid}"
 ZHIHU_PEOPLE_URL = "https://www.zhihu.com/people/{token}"
 
-USERNAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
+# GitHub 用户名：1-39 位，字母数字或单个连字符，不能以连字符开头/结尾，不能连续连字符
+GITHUB_USERNAME_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}$")
+# 知乎 token：非空，不含空白与斜杠
+ZHIHU_TOKEN_RE = re.compile(r"^[^\s/]+$")
+# bilibili / juejin / weibo：数字 UID
 UID_RE = re.compile(r"^\d{1,19}$")
+
+# 向后兼容的旧别名
+USERNAME_RE = GITHUB_USERNAME_RE
+
+
+def normalize_platform(platform: str) -> str:
+    aliases = {
+        "b站": "bilibili",
+        "哔哩哔哩": "bilibili",
+        "juejin.cn": "juejin",
+        "掘金": "juejin",
+        "zhihu.com": "zhihu",
+        "知乎": "zhihu",
+        "weibo.com": "weibo",
+        "微博": "weibo",
+        "gh": "github",
+    }
+    key = (platform or "").strip().lower()
+    return aliases.get(key, key)
+
+
+def validate_username(platform: str, username: str) -> Dict[str, Any]:
+    """
+    统一的账号格式校验（不联网）。
+
+    先 ``normalize_platform``；受支持平台按各自真实规则校验：
+    github 用户名规则、zhihu token 无空白/斜杠、bilibili/juejin/weibo 数字 UID。
+    未知平台返回 ``validated: False`` 且 ``validation_error: "unsupported platform"``。
+
+    Returns:
+        ``{"platform", "username", "validated": bool, "validation_error": str | None}``
+    """
+    key = normalize_platform(platform)
+    value = username if isinstance(username, str) else ""
+    result: Dict[str, Any] = {
+        "platform": key,
+        "username": username,
+        "validated": False,
+        "validation_error": None,
+    }
+    if key not in PROBES:
+        result["validation_error"] = "unsupported platform"
+        return result
+    if key == "github":
+        if GITHUB_USERNAME_RE.match(value):
+            result["validated"] = True
+        else:
+            result["validation_error"] = (
+                "invalid github username: 1-39 chars, letters/digits/single hyphens, "
+                "cannot start or end with a hyphen"
+            )
+    elif key == "zhihu":
+        if ZHIHU_TOKEN_RE.match(value):
+            result["validated"] = True
+        else:
+            result["validation_error"] = "invalid zhihu token: must be non-empty without whitespace or '/'"
+    else:
+        if UID_RE.match(value):
+            result["validated"] = True
+        else:
+            result["validation_error"] = (
+                f"invalid {key} username: numeric uid required, e.g. 1234567890"
+            )
+    return result
 
 
 def _result(platform: str, username: str, url: Optional[str]) -> Dict[str, Any]:
@@ -51,12 +122,18 @@ def _result(platform: str, username: str, url: Optional[str]) -> Dict[str, Any]:
     }
 
 
+def _invalid(out: Dict[str, Any], validation: Dict[str, Any]) -> Dict[str, Any]:
+    out["error"] = validation.get("validation_error") or "invalid username format"
+    out["signal"] = "invalid"
+    out["checked"] = False
+    return out
+
+
 def probe_github(username: str) -> Dict[str, Any]:
     out = _result("github", username, f"https://github.com/{username}")
-    if not USERNAME_RE.match(username or ""):
-        out["error"] = "invalid username format"
-        out["signal"] = "invalid"
-        return out
+    validation = validate_username("github", username)
+    if not validation["validated"]:
+        return _invalid(out, validation)
     out["checked"] = True
     data = fetch_json(GITHUB_API.format(username=username), rate_key="github", timeout=8)
     if data.status == 404:
@@ -86,12 +163,36 @@ def probe_github(username: str) -> Dict[str, Any]:
     return out
 
 
+def _zhihu_explicit_not_found(payload: Any) -> bool:
+    """仅当知乎响应体明确表达"用户不存在"时返回 True。"""
+    if not isinstance(payload, dict):
+        return False
+    error = payload.get("error")
+    objects = []
+    if isinstance(error, dict):
+        objects.append(error)
+    objects.append(payload)
+    for obj in objects:
+        code = obj.get("code")
+        if code in (404, "404"):
+            return True
+        for field in ("message", "msg", "error"):
+            text = obj.get(field)
+            if isinstance(text, str):
+                lowered = text.lower()
+                if "用户不存在" in text or "not found" in lowered or "notfound" in lowered:
+                    return True
+        name = obj.get("name")
+        if isinstance(name, str) and name.lower() in ("notfound", "not_found"):
+            return True
+    return False
+
+
 def probe_zhihu(token: str) -> Dict[str, Any]:
     out = _result("zhihu", token, ZHIHU_PEOPLE_URL.format(token=token))
-    if not token or "/" in token or " " in token:
-        out["error"] = "invalid zhihu token"
-        out["signal"] = "invalid"
-        return out
+    validation = validate_username("zhihu", token)
+    if not validation["validated"]:
+        return _invalid(out, validation)
     out["checked"] = True
     data = fetch_json(ZHIHU_API.format(token=token), timeout=8)
     payload = data.json()
@@ -108,9 +209,15 @@ def probe_zhihu(token: str) -> Dict[str, Any]:
         }
         return out
     if data.status == 500:
-        # 知乎对"查无此人"返回 500 InternalServerError，用响应体里的 code 区分
-        out["exists"] = False
-        out["signal"] = "api-500"
+        # 知乎对"查无此人"可能返回 HTTP 500 + 业务错误体；
+        # 只有响应体明确给出"用户不存在"业务码/消息才判不存在，其余一律 unknown。
+        if _zhihu_explicit_not_found(payload):
+            out["exists"] = False
+            out["signal"] = "api-500"
+            return out
+        out["exists"] = None
+        out["signal"] = "http-500"
+        out["error"] = "HTTP 500 without an explicit user-not-found payload"
         return out
     out["error"] = data.error or f"HTTP {data.status or 'n/a'}"
     if data.status in (403, 412):
@@ -142,12 +249,14 @@ def probe_bilibili(username: str) -> Dict[str, Any]:
         username,
         f"https://space.bilibili.com/{uid}" if uid else None,
     )
-    if not uid:
+    validation = validate_username("bilibili", username)
+    if not validation["validated"]:
         out["error"] = (
             "need numeric UID; anonymous username search is blocked (-412), "
             "cannot resolve without a signed request"
         )
-        out["signal"] = "uid-required"
+        out["signal"] = "invalid"
+        out["checked"] = False
         return out
     out["checked"] = True
     payload = None
@@ -188,8 +297,9 @@ def probe_bilibili(username: str) -> Dict[str, Any]:
 
 def probe_juejin(username: str) -> Dict[str, Any]:
     out = _result("juejin", username, None)
-    if not UID_RE.match(username or ""):
-        out["error"] = "juejin uses numeric user id, e.g. 929899421461885"
+    validation = validate_username("juejin", username)
+    if not validation["validated"]:
+        out["error"] = validation["validation_error"]
         out["signal"] = "invalid"
         return out
     out["profile_url"] = JUEJIN_URL.format(uid=username)
@@ -204,33 +314,21 @@ def probe_juejin(username: str) -> Dict[str, Any]:
 
 def probe_weibo(username: str) -> Dict[str, Any]:
     out = _result("weibo", username, None)
-    if not UID_RE.match(username or ""):
+    validation = validate_username("weibo", username)
+    if not validation["validated"]:
         out["error"] = "weibo profile needs numeric uid, e.g. 1234567890"
         out["signal"] = "invalid"
         return out
     out["profile_url"] = WEIBO_URL.format(uid=username)
-    probe = fetch(
-        f"https://m.weibo.cn/api/container/getIndex?type=uid&value={username}",
-        timeout=8,
-        allow_redirects=False,
+    # 匿名访问会被 passport 跳转 / HTTP 432 拦截，拿不到稳定信号。
+    # 不发无法稳定判读的请求，诚实降级为 unknown。
+    out["checked"] = False
+    out["exists"] = None
+    out["signal"] = "no-public-signal"
+    out["error"] = (
+        "anonymous weibo probes are blocked (HTTP 432 / passport redirect) "
+        "and give no stable existence signal"
     )
-    out["checked"] = True
-    if probe.status == 432:
-        out["error"] = "HTTP 432 from m.weibo.cn (anonymous access blocked)"
-        out["signal"] = "blocked"
-    elif probe.ok and isinstance(probe.json(), dict):
-        payload = probe.json()
-        code = payload.get("ok") if isinstance(payload, dict) else None
-        if code == 1:
-            out["exists"] = True
-            out["signal"] = "api-ok"
-        elif code == -100:  # 微博"用户不存在"
-            out["exists"] = False
-            out["signal"] = "api-not-found"
-        else:
-            out["error"] = "unexpected weibo payload shape"
-    else:
-        out["error"] = probe.error or f"HTTP {probe.status or 'n/a'}"
     return out
 
 
@@ -245,22 +343,6 @@ PROBES = {
 
 def supported_platforms() -> list:
     return sorted(PROBES)
-
-
-def normalize_platform(platform: str) -> str:
-    aliases = {
-        "b站": "bilibili",
-        "哔哩哔哩": "bilibili",
-        "juejin.cn": "juejin",
-        "掘金": "juejin",
-        "zhihu.com": "zhihu",
-        "知乎": "zhihu",
-        "weibo.com": "weibo",
-        "微博": "weibo",
-        "gh": "github",
-    }
-    key = (platform or "").strip().lower()
-    return aliases.get(key, key)
 
 
 def probe_account(platform: str, username: str) -> Dict[str, Any]:
@@ -295,4 +377,5 @@ __all__ = [
     "probe_weibo",
     "probe_zhihu",
     "supported_platforms",
+    "validate_username",
 ]

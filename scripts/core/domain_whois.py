@@ -16,7 +16,7 @@ from typing import Any, Dict
 
 import whois
 
-from .utils import normalize_domain, format_field, format_date
+from .utils import domain_from_url, normalize_domain, format_field, format_date
 
 WHOIS_TIMEOUT = 10.0
 
@@ -74,7 +74,7 @@ def collect_whois(domain: str, timeout: float = WHOIS_TIMEOUT) -> Dict[str, Any]
     Returns:
         包含whois信息的字典
     """
-    domain = normalize_domain(domain)
+    domain = domain_from_url(domain) or normalize_domain(domain)
 
     try:
         w = _lookup_with_timeout(domain, timeout)

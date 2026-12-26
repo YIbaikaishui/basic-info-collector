@@ -200,6 +200,31 @@ def test_collect_tls_empty_host():
     assert result["error"] == "empty host"
 
 
+@pytest.mark.parametrize("port", [0, -1, 65536, 70000, "abc", None, True])
+def test_collect_tls_invalid_port_returns_empty_error(port):
+    """直接调用也要防御非法端口：返回 empty() 错误，不发起连接。"""
+    result = tls.collect_tls("example.com", port=port)
+    assert result["ok"] is False
+    assert result["host"] == "example.com"
+    assert "port" in result["error"].lower()
+    assert result["issuer"] is None
+
+
+def test_collect_tls_extracts_host_from_url_and_ipv6(monkeypatch):
+    seen = {}
+
+    def fake_handshake(host, port, timeout, verify):
+        seen["host"] = host
+        seen["port"] = port
+        return {}, b""
+
+    monkeypatch.setattr(tls, "_handshake", fake_handshake)
+    result = tls.collect_tls("https://user@[2001:db8::1]:8443/path", port=443)
+    assert seen["host"] == "2001:db8::1"
+    assert seen["port"] == 443
+    assert result["host"] == "2001:db8::1"
+
+
 def test_collect_tls_verification_error_path(monkeypatch):
     """校验收失败时退回 CERT_NONE，若无法解析 DER 要如实标记 trusted=False。"""
     class FakeSSLError(ssl.SSLCertVerificationError):
@@ -256,6 +281,49 @@ def test_collect_whois_maps_fields_and_passes_timeout(monkeypatch):
     assert result["org"] == "Example Org"
     assert "error" not in result
     assert seen == {"domain": "example.com", "timeout": 3.5}
+
+
+@pytest.mark.parametrize(
+    "target, expected_domain",
+    [
+        ("https://example.com/path?x=1", "example.com"),
+        ("https://example.com:8443/path?query=1#frag", "example.com"),
+        ("https://user:pass@example.com:8443/p?q=1", "example.com"),
+        ("HTTPS://Example.COM/Path?Q=1", "example.com"),
+        ("http://user@sub.example.com:8080/", "sub.example.com"),
+        ("example.com/only-path", "example.com"),
+    ],
+)
+def test_collect_whois_extracts_bare_domain_from_url(monkeypatch, target, expected_domain):
+    seen = {}
+
+    class FakeWhois:
+        domain_name = None
+        registrar = "Example Registrar"
+        creation_date = None
+        expiration_date = None
+        updated_date = None
+        status = None
+        name_servers = None
+        emails = None
+        phone = None
+        org = None
+        country = None
+        state = None
+        city = None
+
+    def fake(domain, timeout=None):
+        seen["domain"] = domain
+        obj = FakeWhois()
+        obj.domain_name = expected_domain
+        return obj
+
+    monkeypatch.setattr(domain_whois.whois, "whois", fake)
+    result = domain_whois.collect_whois(target, timeout=1.0)
+    assert seen["domain"] == expected_domain
+    assert result["domain"] == expected_domain
+    assert result["registrar"] == "Example Registrar"
+    assert "error" not in result
 
 
 def test_collect_whois_times_out_without_blocking(monkeypatch):

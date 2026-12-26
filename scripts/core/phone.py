@@ -43,13 +43,18 @@ def extract_phones_from_url(url: str) -> Dict[str, Any]:
         url: 网站URL
 
     Returns:
-        包含手机号信息的字典
+        包含手机号信息的字典：``url`` / ``phones`` / ``count`` 保留，
+        追加 ``ok`` / ``error``——抓取失败时 ``ok: false`` 且 ``error`` 非空，
+        不会把"没抓到页面"伪装成"页面上没有手机号"。
     """
     contact_info = get_contact_info(url)
+    phones = list(contact_info.get("phones", [])) if contact_info.get("ok") else []
     return {
         "url": url,
-        "phones": contact_info.get("phones", []),
-        "count": len(contact_info.get("phones", [])),
+        "phones": phones,
+        "count": len(phones),
+        "ok": bool(contact_info.get("ok")),
+        "error": contact_info.get("error"),
     }
 
 

@@ -16,6 +16,7 @@ python scripts/cli.py collect dossier acme.example --format md --save acme-repor
 - `website`（主页 + 同站资产）、`dns`、`ip`、`tls` 来自同一次 `collect_website` 运行；`whois` 并发执行。
 - 引用任何内容前先看 `data.dimensions`（或 Markdown 里的 `Dimension status` 表）。`ok` = 干净结果，`partial` = 可用但有保留，`error` = 未采到，`skipped` = 主动未尝试（如无 A 记录）。
 - `--dkim` 追加 4 次 DoH 查询，并把 `dkim_selectors` 并入 `dns`。
+- `--format md` 报告默认中文；要英文版加 `--lang en`。
 - `--save` 是唯一的写文件方式；不带时报告只到 stdout。
 - 某个维度为 `error` 时，只补跑该维度对应的单采集器（配方 2–5），不必重跑整份档案。
 
@@ -52,7 +53,9 @@ python scripts/cli.py collect account github octocat --probe
 ```
 
 - 支持：`github`、`zhihu`、`bilibili`、`juejin`、`weibo`（接受别名，见输出契约）。
-- `bilibili` 需要数字 UID；`juejin` 与 `weibo` 返回 `exists: null` 并附原因。
+- 统一格式校验：`github` 用户名规则、`zhihu` token 无空白/斜杠、`bilibili`/`juejin`/`weibo` 需数字 UID；未知平台 `validated: false` + `validation_error: "unsupported platform"`。
+- 可靠存在性探测：`github`、`bilibili`（需数字 UID）、`zhihu`（200 存在；HTTP 500 仅响应体明确「用户不存在」业务码/消息才判 `exists: false`，空 body 或普通 500 返回 `exists: null, signal: "http-500"` + `error`）。
+- `juejin` 与 `weibo` 只做格式校验：不发无法稳定判读的请求，返回 `checked: false, exists: null, signal: "no-public-signal"`。
 - `exists: false` 只来自明确的未找到信号。`exists: null` 且带 `error`（被拦 / 限流 / 无可靠信号）表示未知——绝不说"不存在"。
 
 ## 配方 5 —— 仅网站快照（不做外部查询）
@@ -73,13 +76,13 @@ python scripts/cli.py collect website https://acme.example --no-enrich
 
 | 维度 | `ok` | `partial` | `error` | `skipped` |
 |---|---|---|---|---|
-| `website` | 主页抓取成功（2xx/3xx） | 主页返回 HTTP ≥ 400 或无状态码 | 抓取失败（`fetch: ...`）或意外异常 | — |
+| `website` | 主页抓取成功（2xx）且 robots/sitemap/favicon 无 unknown | 主页返回 HTTP ≥ 400、无状态码，或主页 2xx 但站点资产有 `state: "unknown"` | 抓取失败（`fetch: ...`）或意外异常 | — |
 | `dns` | 无 DoH 错误 | 部分记录返回，部分查询失败 | 全部查询失败 | — |
 | `whois` | 注册局返回可用字段 | 没有返回可用字段（已脱敏/为空） | 设置了 `error`，如 `timed out` | — |
 | `ip` | IP 已解析且返回归属 | — | 归属服务全失败 | 无 A 记录 / 关闭 enrich |
 | `tls` | 证书读到且受信任 | 证书读到但不受信任 | 握手失败 / 超时 | 关闭 enrich |
 
-`data.errors` 把每个 `error` / `partial` 维度扁平化为 `"<dimension>: <reason>"`。
+`data.errors` 把每个 `error` / `partial` 维度扁平化为 `"<dimension>: <reason>"`。站点资产 unknown（robots/sitemap/favicon 被 401/403/429/5xx、超时或连接失败挡住）会进入 `website` 的 `partial` 原因，并汇总进 `website.errors` / `website.asset_errors`；此时 `exists: null` 只代表未能确认，Markdown 报告把它列在「未能确认」，且不会在主页非 2xx 或有抓取错误时声称"首页未发现邮箱/电话"。
 
 ## doctor 排障表
 
@@ -113,6 +116,6 @@ python scripts/cli.py collect website https://acme.example --no-enrich
 
 1. 以 stdout JSON 的 `status` 为准，不看进程退出码。
 2. 每条断言的事实都给出字段路径（如 `data.dns.records.MX`）。
-3. 把 `error` / `timed out` / `exists: null` / `skipped` 当作**未确认**，而不是否定结论。
+3. 把 `error` / `timed out` / `exists: null` / `state: "unknown"` / `skipped` 当作**未确认**，而不是否定结论；只有明确 404/410 才算不存在。
 4. 派生结论（技术指纹、服务商推断、SPF/DMARC 解读）单独放进推断列表。
 5. 说清哪些无法确认，而不是补齐空白。

@@ -184,6 +184,17 @@ def collect_tls(target: str, port: int = 443, timeout: float = 8.0) -> Dict[str,
     if not host:
         return empty("", "empty host")
 
+    # 内部防御：CLI 层已校验 --port，这里兜住直接调用传进来的非法值
+    if isinstance(port, bool):
+        return empty(host, f"invalid port: {port!r} (must be an integer between 1 and 65535)")
+    try:
+        port_number = int(port)
+    except (TypeError, ValueError):
+        return empty(host, f"invalid port: {port!r} (must be an integer between 1 and 65535)")
+    if not 1 <= port_number <= 65535:
+        return empty(host, f"invalid port: {port!r} (must be between 1 and 65535)")
+    port = port_number
+
     try:
         cert, _der = _handshake(host, port, timeout, verify=True)
         if cert:

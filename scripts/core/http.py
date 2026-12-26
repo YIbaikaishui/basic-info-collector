@@ -16,10 +16,11 @@ from typing import Any, Dict, List, Optional
 import requests
 
 from .utils import rate_limiter
+from .version import VERSION
 
 DEFAULT_TIMEOUT = 10
 DEFAULT_UA = (
-    "Mozilla/5.0 (compatible; basic-info-collector/1.0; "
+    f"Mozilla/5.0 (compatible; basic-info-collector/{VERSION}; "
     "+https://github.com/YIbaikaishui/basic-info-collector)"
 )
 

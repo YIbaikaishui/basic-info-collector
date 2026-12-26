@@ -112,6 +112,22 @@ def build_server(url: str, headers: Dict[str, str]) -> Dict[str, Any]:
     }
 
 
+def _asset_errors(assets: Dict[str, Any]) -> list:
+    """把站点资产里 ``state == "unknown"`` 的失败原因汇总成列表。"""
+    errors = []
+    checks = (
+        ("robots", (assets or {}).get("robots") or {}),
+        ("sitemap", (assets or {}).get("sitemap") or {}),
+        ("favicon", (assets or {}).get("favicon") or {}),
+    )
+    for name, item in checks:
+        if item.get("state") == "unknown" or (
+            item.get("exists") is None and item.get("error")
+        ):
+            errors.append(f"{name}: {item.get('error') or 'unknown error'}")
+    return errors
+
+
 def _legacy_robots(probe: Dict[str, Any]) -> Dict[str, Any]:
     """把 ``get_robots`` 的结果裁成旧接口的 url/exists/content 三键。"""
     return {
@@ -132,10 +148,22 @@ def get_basic_info(url: str) -> Dict[str, Any]:
 
 
 def get_contact_info(url: str) -> Dict[str, Any]:
-    """获取网站联系信息（邮箱、电话、地址、社交主页）。"""
+    """获取网站联系信息（邮箱、电话、地址、社交主页）。
+
+    不吞掉抓取失败：返回的字典追加 ``ok`` / ``error``，抓取失败时
+    ``emails`` / ``phones`` 为空列表并给出 ``error``，由调用方（如 collect phone）
+    把失败如实暴露给用户，而不是伪装成"页面上没有联系方式"。
+    """
     target = normalize_url(url)
-    html = fetch(target, timeout=10).text if target else ""
-    return build_contact(target, html)
+    result = fetch(target, timeout=10) if target else FetchResult(error="empty url")
+    html = result.text if result.ok else ""
+    contact = build_contact(target, html)
+    contact["ok"] = bool(result.ok)
+    if result.ok:
+        contact["error"] = None
+    else:
+        contact["error"] = result.error or f"HTTP {result.status or 'n/a'}"
+    return contact
 
 
 def get_robots_txt(url: str) -> Dict[str, Any]:
@@ -184,12 +212,16 @@ def collect_website(url: str, enrich: bool = True) -> Dict[str, Any]:
 
     payload["assets"] = build_assets(target, html, robots=robots_probe)
     payload["icp"] = payload["assets"]["icp"]
+    # 站点资产 unknown（被拦/5xx/超时等）单独留一份，并汇总进 errors
+    asset_errors = _asset_errors(payload["assets"])
+    payload["asset_errors"] = asset_errors
 
     if not enrich:
         payload["dns"] = dns.empty_dns(domain, "enrich disabled")
         payload["ip"] = ipgeo.empty("", "enrich disabled")
         payload["tls"] = tls.empty(domain, "enrich disabled")
-        payload["errors"] = [f"fetch: {result.error}"] if result.error else []
+        errors = [f"fetch: {result.error}"] if result.error else []
+        payload["errors"] = errors + asset_errors
         return payload
 
     dns_info = dns.collect_dns(domain)
@@ -208,5 +240,5 @@ def collect_website(url: str, enrich: bool = True) -> Dict[str, Any]:
     errors = []
     if result.error:
         errors.append(f"fetch: {result.error}")
-    payload["errors"] = errors
+    payload["errors"] = errors + asset_errors
     return payload

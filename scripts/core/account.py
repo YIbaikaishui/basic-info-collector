@@ -2,6 +2,8 @@
 第三方账号信息记录与存在性探测模块
 
 ``collect_account`` 仍然是原来的"记录 + 格式校验"，返回字段不变；
+格式校验与 ``--probe`` 共用 ``probe.validate_username`` 的同一套规则，
+所以 ``validated`` 与探测的 ``signal == "invalid"`` 不会互相矛盾。
 新增的存在性探测放在 ``probe`` 子键里，且默认关闭，
 调用方需要时用 ``collect account --probe`` 显式打开。
 """
@@ -11,39 +13,24 @@ from typing import Dict, Any
 from . import probe as probe_module
 
 
-# 常见平台列表
-COMMON_PLATFORMS = [
-    "github",
-    "gitlab",
-    "gitee",
-    "juejin",
-    "zhihu",
-    "csdn",
-    "简书",
-    "微信公众号",
-    "微博",
-    "小红书",
-    "抖音",
-    "快手",
-    "bilibili",
-    "youtube",
-    "twitter",
-    "facebook",
-    "instagram",
-    "linkedin",
-    "stackoverflow",
-    "npm",
-    "pypi",
-    "dockerhub",
-]
-
-
 def validate_account(platform: str, username: str) -> Dict[str, Any]:
-    """验证账号格式。"""
+    """验证账号格式：复用 ``probe.validate_username`` 的统一规则。"""
     if not platform or not username:
-        return {"valid": False, "error": "platform and username are required"}
-
-    return {"platform": platform, "username": username, "valid": True}
+        return {
+            "platform": platform,
+            "username": username,
+            "valid": False,
+            "error": "platform and username are required",
+        }
+    check = probe_module.validate_username(platform, username)
+    result: Dict[str, Any] = {
+        "platform": platform,
+        "username": username,
+        "valid": bool(check["validated"]),
+    }
+    if check.get("validation_error"):
+        result["error"] = check["validation_error"]
+    return result
 
 
 def format_account(platform: str, username: str, **kwargs) -> Dict[str, Any]:
@@ -64,9 +51,12 @@ def format_account(platform: str, username: str, **kwargs) -> Dict[str, Any]:
 
 
 def create_account_info(platform: str, username: str, **kwargs) -> Dict[str, Any]:
-    """创建账号信息（保留原有 validated 字段）。"""
+    """创建账号信息（保留原有 validated 字段，非法时追加 validation_error）。"""
     account = format_account(platform, username, **kwargs)
-    account["validated"] = validate_account(platform, username)["valid"]
+    check = probe_module.validate_username(platform, username)
+    account["validated"] = bool(check["validated"])
+    if check.get("validation_error"):
+        account["validation_error"] = check["validation_error"]
     return account
 
 

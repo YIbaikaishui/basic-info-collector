@@ -28,17 +28,143 @@ def run_cli(monkeypatch, argv):
 def test_error_output_shape(monkeypatch):
     code, payload = run_cli(monkeypatch, ["collect", "website"])
     assert code == 0
-    assert payload == {"status": "error", "message": "website requires a target url"}
+    assert payload == {"status": "error", "message": "website 需要目标 URL"}
 
 
 def test_unknown_type_reports_error(monkeypatch):
     code, payload = run_cli(monkeypatch, ["collect", "nonsense", "x"])
     assert payload["status"] == "error"
-    assert "Unknown collect type" in payload["message"]
+    assert "未知的 collect 类型" in payload["message"]
+    assert "nonsense" in payload["message"]
 
 
 def test_help_exits_nonzero(monkeypatch):
     assert cli.main([]) == 1
+
+
+def test_collect_without_type_is_json_error(capsys):
+    code = cli.main(["collect"])
+    assert code == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["status"] == "error"
+    assert "collect 需要子命令" in payload["message"]
+
+
+def test_help_flag_still_exits_zero(capsys):
+    with pytest.raises(SystemExit) as excinfo:
+        cli.main(["--help"])
+    assert excinfo.value.code == 0
+    out = capsys.readouterr()
+    assert "usage:" in out.out.lower()
+    assert out.err == ""
+
+
+def test_unknown_option_is_json_error_and_exit_zero(capsys):
+    code = cli.main(["collect", "website", "example.com", "--bogus"])
+    assert code == 0
+    out = capsys.readouterr()
+    payload = json.loads(out.out)
+    assert payload["status"] == "error"
+    assert "参数错误" in payload["message"]
+    assert out.err == ""
+
+
+@pytest.mark.parametrize("port", ["abc", "0", "65536", "-1"])
+def test_invalid_port_is_json_error_and_exit_zero(capsys, port):
+    code = cli.main(["collect", "tls", "example.com", "--port", port])
+    assert code == 0
+    out = capsys.readouterr()
+    payload = json.loads(out.out)
+    assert payload["status"] == "error"
+    assert "--port" in payload["message"]
+    assert out.err == ""
+
+
+def test_missing_option_value_is_json_error(capsys):
+    code = cli.main(["collect", "tls", "example.com", "--port"])
+    assert code == 0
+    out = capsys.readouterr()
+    payload = json.loads(out.out)
+    assert payload["status"] == "error"
+    assert out.err == ""
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["--compact", "collect", "ip", "192.168.1.1"],
+        ["collect", "--compact", "ip", "192.168.1.1"],
+        ["collect", "ip", "--compact", "192.168.1.1"],
+        ["collect", "ip", "192.168.1.1", "--compact"],
+    ],
+)
+def test_compact_works_in_any_position(capsys, argv):
+    code = cli.main(argv)
+    assert code == 0
+    lines = [line for line in capsys.readouterr().out.splitlines() if line.strip()]
+    assert len(lines) == 1
+    payload = json.loads(lines[0])
+    assert payload["status"] == "success"
+    assert payload["command"] == "collect ip"
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["--compact", "collect", "nonsense", "x"],
+        ["collect", "nonsense", "x", "--compact"],
+        ["collect", "tls", "example.com", "--port", "abc", "--compact"],
+        ["--compact", "collect", "tls", "example.com", "--port", "abc"],
+    ],
+)
+def test_compact_applies_to_errors(capsys, argv):
+    code = cli.main(argv)
+    assert code == 0
+    lines = [line for line in capsys.readouterr().out.splitlines() if line.strip()]
+    assert len(lines) == 1
+    assert json.loads(lines[0])["status"] == "error"
+
+
+def test_compact_state_does_not_leak_between_calls(capsys):
+    cli.main(["collect", "ip", "192.168.1.1", "--compact"])
+    first = capsys.readouterr().out.strip().splitlines()
+    assert len(first) == 1
+
+    cli.main(["collect", "ip", "192.168.1.1"])
+    second = capsys.readouterr().out.strip().splitlines()
+    assert len(second) > 1
+    assert json.loads("\n".join(second))["status"] == "success"
+
+
+def test_compact_available_on_every_subcommand_parser():
+    parser = cli.build_parser()
+    for argv in (
+        ["collect", "website", "--compact", "x.example"],
+        ["collect", "whois", "--compact", "x.example"],
+        ["collect", "phone", "--compact", "x.example"],
+        ["collect", "account", "--compact", "github", "octocat"],
+        ["collect", "dns", "--compact", "x.example"],
+        ["collect", "ip", "--compact", "192.168.1.1"],
+        ["collect", "tls", "--compact", "x.example"],
+        ["collect", "dossier", "--compact", "x.example"],
+        ["doctor", "--compact"],
+    ):
+        args = parser.parse_args(argv)
+        assert getattr(args, "compact", False) is True, argv
+
+
+def test_version_is_unified_across_artifacts():
+    from pathlib import Path
+
+    from core import http, version
+
+    root = Path(__file__).resolve().parents[1]
+    assert version.VERSION == "1.4.0"
+    assert f"basic-info-collector/{version.VERSION}" in http.DEFAULT_UA
+    skill = (root / "SKILL.md").read_text(encoding="utf-8")
+    assert f'version: "{version.VERSION}"' in skill
+    template = (root / "references" / "report-template.md").read_text(encoding="utf-8")
+    assert f"basic-info-collector {version.VERSION} (dossier)" in template
 
 
 # ---- collect website --------------------------------------------------------
