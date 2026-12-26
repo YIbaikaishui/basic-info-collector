@@ -12,7 +12,7 @@
 
 ```bash
 pip install -r scripts/requirements.txt   # requests>=2.28.0, python-whois>=0.7.3
-python -m pytest -q                       # 离线单测，应为 282 passed, 9 deselected
+python -m pytest -q                       # 离线单测，应为 410 passed, 9 deselected
 python -m pytest -m integration           # 真实外网集成测试（默认跳过）
 python scripts/cli.py doctor              # 离线自检，恒 exit 0
 ```

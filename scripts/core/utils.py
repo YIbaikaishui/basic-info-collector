@@ -164,8 +164,6 @@ rate_limiter.configure("ip-api", 1.4)
 rate_limiter.configure("doh", 0.25)
 # GitHub 匿名 API 60 次/小时，只有显式调用账号探测时才用
 rate_limiter.configure("github", 1.0)
-# crt.sh 对高频请求会超时，放慢
-rate_limiter.configure("crt.sh", 2.0)
 # B 站匿名接口有风控，连续调用要留间隔
 rate_limiter.configure("bilibili", 2.0)
 

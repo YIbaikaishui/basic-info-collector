@@ -22,8 +22,13 @@ import re
 from typing import Any, Dict, List, Optional
 from urllib.parse import urljoin
 
-from .http import fetch
+from .http import fetch, get_header
 from .utils import base_url, normalize_url
+
+# 流式读取上限：robots 8KB、sitemap 64KB、favicon 2MB
+ROBOTS_MAX_BYTES = 8 * 1024
+SITEMAP_MAX_BYTES = 64 * 1024
+FAVICON_MAX_BYTES = 2 * 1024 * 1024
 
 # 中国大陆 31 个省级行政区简称（备案号首字）
 PROVINCE_ABBR = "京津冀晋蒙辽吉黑沪苏浙皖闽赣鲁豫鄂湘粤桂琼川贵云藏陕甘青宁新渝"
@@ -91,16 +96,20 @@ def _http_error(status: int, error: str) -> str:
 
 
 def _fetch_text(url: str, max_bytes: int = 12_000) -> Dict[str, Any]:
-    """抓取文本资源并按三态分类：2xx=found，404/410=absent，其余=unknown。"""
-    result = fetch(url, timeout=8, read_body=True)
+    """抓取文本资源并按三态分类：2xx=found，404/410=absent，其余=unknown。
+
+    ``max_bytes`` 作为流式读取上限传给 ``fetch``：最多读这么多字节，超出截断并置
+    ``truncated=True``，避免大文件把内存和输出撑爆。
+    """
+    result = fetch(url, timeout=8, read_body=True, max_bytes=max_bytes)
     if result.ok:
-        text = (result.text or "")[:max_bytes]
         return {
             "exists": True,
             "state": "found",
             "status": result.status,
             "error": None,
-            "content_preview": text,
+            "content_preview": result.text or "",
+            "truncated": bool(result.truncated),
         }
     if result.status in ABSENT_STATUSES:
         return {
@@ -109,6 +118,7 @@ def _fetch_text(url: str, max_bytes: int = 12_000) -> Dict[str, Any]:
             "status": result.status,
             "error": None,
             "content_preview": "",
+            "truncated": False,
         }
     return {
         "exists": None,
@@ -116,6 +126,7 @@ def _fetch_text(url: str, max_bytes: int = 12_000) -> Dict[str, Any]:
         "status": result.status or None,
         "error": _http_error(result.status, result.error),
         "content_preview": "",
+        "truncated": False,
     }
 
 
@@ -158,7 +169,7 @@ def get_robots(url: str) -> Dict[str, Any]:
     """
     root = base_url(url)
     robots_url = f"{root}/robots.txt"
-    data = _fetch_text(robots_url, max_bytes=8000)
+    data = _fetch_text(robots_url, max_bytes=ROBOTS_MAX_BYTES)
     content = data["content_preview"]
     sitemap_urls = re.findall(r"Sitemap:\s*(\S+)", content, re.IGNORECASE)
     disallow_all = _disallow_all(content)
@@ -170,6 +181,7 @@ def get_robots(url: str) -> Dict[str, Any]:
         "sitemap_urls": sitemap_urls,
         "disallow_all": disallow_all,
         "content_preview": content[:2000],
+        "truncated": data["truncated"],
         "error": data["error"],
     }
 
@@ -192,12 +204,13 @@ def get_sitemap(url: str, robots: Optional[Dict[str, Any]] = None) -> Dict[str, 
     for candidate in candidates[:3]:
         if not candidate.startswith("http"):
             candidate = urljoin(root + "/", candidate)
-        data = _fetch_text(candidate, max_bytes=4000)
+        data = _fetch_text(candidate, max_bytes=SITEMAP_MAX_BYTES)
         entry: Dict[str, Any] = {
             "url": candidate,
             "status": data["status"],
             "exists": data["exists"],
             "state": data["state"],
+            "truncated": data["truncated"],
         }
         if data["error"]:
             entry["error"] = data["error"]
@@ -224,6 +237,7 @@ def get_sitemap(url: str, robots: Optional[Dict[str, Any]] = None) -> Dict[str, 
             "url": candidate,
             "is_index": is_index,
             "url_count_sampled": url_count,
+            "truncated": data["truncated"],
             "checked": checked,
             "error": None,
         }
@@ -234,6 +248,7 @@ def get_sitemap(url: str, robots: Optional[Dict[str, Any]] = None) -> Dict[str, 
             "url": None,
             "is_index": None,
             "url_count_sampled": 0,
+            "truncated": False,
             "checked": checked,
             "error": "; ".join(unknown_errors),
         }
@@ -243,6 +258,7 @@ def get_sitemap(url: str, robots: Optional[Dict[str, Any]] = None) -> Dict[str, 
         "url": None,
         "is_index": None,
         "url_count_sampled": 0,
+        "truncated": False,
         "checked": checked,
         "error": None,
     }
@@ -279,8 +295,8 @@ def get_favicon(url: str, html: str = "") -> Dict[str, Any]:
         if candidate in seen:
             continue
         seen.add(candidate)
-        result = fetch(candidate, timeout=6, read_body=True)
-        content_type = result.headers.get("Content-Type", "")
+        result = fetch(candidate, timeout=6, read_body=True, max_bytes=FAVICON_MAX_BYTES)
+        content_type = get_header(result.headers, "Content-Type")
         if result.status in ABSENT_STATUSES:
             checked.append(
                 {"url": candidate, "status": result.status, "exists": False, "state": "absent"}
@@ -326,6 +342,7 @@ def get_favicon(url: str, html: str = "") -> Dict[str, Any]:
             "sha256": sha256,
             "md5": hashlib.md5(body).hexdigest(),
             "base64": base64.b64encode(body).decode("ascii") if len(body) <= 16_384 else None,
+            "truncated": bool(result.truncated),
             "checked": checked,
             "error": None,
         }

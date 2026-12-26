@@ -30,12 +30,23 @@ class FakeResponse:
     """``requests.Response`` 的最小替身，够 ``core.http._attempt`` 使用即可。"""
 
     def __init__(self, status_code: int, text: str = "", headers: Optional[Dict[str, str]] = None,
-                 content: bytes = b""):
+                 content: bytes = b"", url: str = "", history: Optional[list] = None,
+                 encoding: Optional[str] = None):
         self.status_code = status_code
         self.text = text
         self.content = content if content else text.encode("utf-8")
         self.headers = headers or {}
-        self.url = ""
+        self.url = url
+        self.history = history or []
+        self.encoding = encoding
+
+    def iter_content(self, chunk_size: int = 8192):
+        """模拟 requests 的流式读取。"""
+        for start in range(0, len(self.content), chunk_size):
+            yield self.content[start:start + chunk_size]
+
+    def close(self):
+        pass
 
 
 class Router:
@@ -74,7 +85,8 @@ class Router:
         for handler in self._handlers:
             response = handler(url, params)
             if response is not None:
-                response.url = url
+                if not getattr(response, "url", ""):
+                    response.url = url
                 return response
         best: Optional[Tuple[str, FakeResponse]] = None
         for prefix, response in self._routes:
@@ -86,7 +98,8 @@ class Router:
 
             raise requests.ConnectionError(f"offline test router has no route for {url}")
         response = best[1]
-        response.url = url
+        if not getattr(response, "url", ""):
+            response.url = url
         return response
 
 

@@ -170,9 +170,9 @@ def test_dossier_all_ok_reuses_website_dimensions(router, demo_html, monkeypatch
 
     # 主页只抓一次
     assert router.calls.count("https://demo.example.org") == 1
-    # DNS 只查一轮：6 类记录 + 1 条 DMARC = 7 次 DoH
+    # DNS 只查一轮：7 类记录（含 CAA）+ 1 条 DMARC = 8 次 DoH
     doh_calls = [url for url in router.calls if "dns-query" in url or "dns.google" in url]
-    assert len(doh_calls) == 7
+    assert len(doh_calls) == 8
     # IP 归属只查一次
     geo_calls = [url for url in router.calls if "ip-api" in url or "ipinfo" in url]
     assert len(geo_calls) == 1
@@ -195,9 +195,9 @@ def test_dossier_dkim_merges_into_dns_dimension(router, demo_html, monkeypatch):
     assert data["dns"]["dkim_selectors"] == ["default"]
     assert data["website"]["dns"]["dkim_selectors"] == ["default"]
     assert data["dimensions"]["dns"]["status"] == "ok"
-    # 只补查 DKIM selector（4 次），不重跑整轮 DNS
+    # 只补查 DKIM selector（7 次：default/google/s1/s2/selector1/selector2/k1），不重跑整轮 DNS
     doh_calls = [url for url in router.calls if "dns-query" in url or "dns.google" in url]
-    assert len(doh_calls) == 7 + 4
+    assert len(doh_calls) == 8 + 7
 
     markdown = dossier_module.render_markdown(data)
     assert "`dns.dkim_selectors`" in markdown
@@ -748,3 +748,261 @@ def test_dossier_homepage_404_does_not_claim_no_contact_in_markdown(router, monk
     unverified = markdown.split("## 未能确认", 1)[1].split("## 摘要", 1)[0]
     assert "首页 HTML 中未发现邮箱" not in unverified
     assert "首页 HTML 中未发现电话号码" not in unverified
+
+
+# ---- B1-13 确定性风险/亮点/未知信号 + Markdown 小节 ------------------------------
+
+
+def test_collect_dossier_includes_deterministic_signals(router, demo_html, monkeypatch):
+    wire_ok_site(router, demo_html, monkeypatch)
+    data = dossier_module.collect_dossier("demo.example.org")
+
+    signals = data["signals"]
+    assert set(signals) == {"risks", "highlights", "unknowns"}
+    for bucket in signals.values():
+        for item in bucket:
+            assert set(item) == {
+                "code", "severity", "dimension", "message", "basis", "confidence",
+            }
+            assert item["severity"] in {"high", "medium", "info"}
+            assert item["confidence"] in {"high", "medium", "low"}
+            assert item["basis"]
+    highlight_codes = {item["code"] for item in signals["highlights"]}
+    assert {
+        "https_enabled", "icp_present", "technologies_detected",
+        "spf_strict", "dmarc_enforced", "mail_security_strong", "tls_trusted",
+    } <= highlight_codes
+    assert "hsts_missing" in {item["code"] for item in signals["risks"]}
+    assert data["signals"] == dossier_module.build_signals(data)
+
+
+def test_signals_never_treat_errors_or_unknowns_as_negative():
+    data = minimal_dossier()
+    data["dimensions"]["dns"] = {
+        "status": "error",
+        "reason": "TXT: https://cloudflare-dns.com/dns-query: DNS status 2",
+        "source": None,
+    }
+    data["dimensions"]["tls"] = {
+        "status": "skipped", "reason": "enrich disabled", "source": None,
+    }
+    data["dns"] = {
+        "errors": ["TXT: https://cloudflare-dns.com/dns-query: DNS status 2"],
+        "spf": {"present": False, "valid": False, "issues": [], "lookup_count": 0},
+        "dmarc": {
+            "present": False,
+            "checked": False,
+            "error": "https://cloudflare-dns.com/dns-query: DNS status 2",
+        },
+        "mail_security": {
+            "grade": "unknown",
+            "confidence": "low",
+            "scope": "public SPF/DMARC/MX records only",
+            "signals": [],
+            "unknowns": ["spf: TXT query failed or unavailable"],
+        },
+        "nxdomain": False,
+        "mx": [],
+    }
+
+    signals = dossier_module.build_signals(data)
+    risk_codes = {item["code"] for item in signals["risks"]}
+    assert "spf_missing" not in risk_codes
+    assert "dmarc_missing" not in risk_codes
+    assert "mail_security_weak" not in risk_codes
+    unknown_codes = {item["code"] for item in signals["unknowns"]}
+    assert {
+        "spf_unchecked", "dmarc_unchecked", "mail_security_unknown",
+        "dns_unverified", "tls_unverified",
+    } <= unknown_codes
+
+
+def test_signals_cover_tls_and_mail_risks():
+    data = minimal_dossier()
+    data["dns"] = {
+        "nxdomain": False,
+        "errors": [],
+        "spf": {
+            "present": True,
+            "record": "v=spf1 +all",
+            "policy": "+all",
+            "valid": True,
+            "issues": ["permissive +all allows any host to send"],
+            "lookup_count": 0,
+            "records": ["v=spf1 +all"],
+            "redirect": None,
+        },
+        "dmarc": {
+            "present": True,
+            "policy": "none",
+            "checked": True,
+            "issues": ["no rua tag (aggregate reports not requested)"],
+            "record": "v=DMARC1; p=none",
+            "error": None,
+        },
+        "mx": [{"priority": "0", "host": ".", "provider": "", "null_mx": True}],
+        "mail_security": {
+            "grade": "weak", "confidence": "high",
+            "scope": "public SPF/DMARC/MX records only",
+            "signals": [], "unknowns": [],
+        },
+    }
+    data["tls"] = {
+        "ok": True,
+        "trusted": False,
+        "is_expired": True,
+        "expiry_bucket": "expired",
+        "days_remaining": -5,
+        "weak_protocol": True,
+        "tls_version": "TLSv1",
+        "not_yet_valid": True,
+    }
+    signals = dossier_module.build_signals(data)
+    risks = {item["code"]: item for item in signals["risks"]}
+    for code in (
+        "tls_expired", "tls_untrusted", "tls_weak_protocol", "tls_not_yet_valid",
+        "spf_permissive", "dmarc_policy_none", "dmarc_issues", "mail_security_weak",
+        "null_mx",
+    ):
+        assert code in risks, code
+    assert risks["tls_expired"]["severity"] == "high"
+    assert risks["tls_expired"]["basis"] == "tls.is_expired"
+    assert risks["spf_permissive"]["severity"] == "high"
+    assert risks["spf_permissive"]["basis"] == "dns.spf.policy"
+    assert risks["dmarc_policy_none"]["severity"] == "medium"
+    assert risks["null_mx"]["severity"] == "info"
+
+
+def test_signals_website_risks_from_final_url_and_fetch():
+    data = minimal_dossier()
+    data["website"] = {
+        "basic": {"url": "http://plain.example", "final_url": "http://plain.example",
+                  "status_code": 200},
+        "fetch": {"ok": True, "final_url": "http://plain.example", "insecure": True},
+        "security_headers": {
+            "hsts": {"present": False, "value": ""},
+            "csp": {"present": False, "value": ""},
+        },
+        "assets": {"robots": {"disallow_all": True}},
+        "contact": {},
+        "icp": None,
+        "errors": [],
+    }
+    signals = dossier_module.build_signals(data)
+    risks = {item["code"]: item for item in signals["risks"]}
+    assert risks["no_https"]["severity"] == "medium"
+    assert risks["no_https"]["basis"] == "website.basic.final_url"
+    assert risks["fetch_insecure"]["basis"] == "website.fetch.insecure"
+    assert risks["robots_disallow_all"]["severity"] == "info"
+    # http 站点不报 hsts_missing（只针对 https）
+    assert "hsts_missing" not in risks
+    assert "https_enabled" not in {item["code"] for item in signals["highlights"]}
+
+
+def test_signals_tls_expiry_buckets_and_nxdomain():
+    data = minimal_dossier()
+    data["dns"] = {"nxdomain": True, "errors": []}
+    data["tls"] = {
+        "ok": True, "trusted": True, "is_expired": False,
+        "expiry_bucket": "warning", "days_remaining": 12,
+        "tls_version": "TLSv1.3", "weak_protocol": False,
+    }
+    signals = dossier_module.build_signals(data)
+    risks = {item["code"]: item for item in signals["risks"]}
+    assert risks["domain_nxdomain"]["severity"] == "high"
+    assert risks["domain_nxdomain"]["basis"] == "dns.nxdomain"
+    assert risks["tls_expiring_soon"]["severity"] == "medium"
+    assert risks["tls_expiring_soon"]["basis"] == "tls.expiry_bucket"
+    assert "tls_expiring_critical" not in risks
+    highlights = {item["code"] for item in signals["highlights"]}
+    assert "tls_trusted" in highlights
+    assert "tls_modern_protocol" in highlights
+
+    critical = dict(data)
+    critical["tls"] = dict(data["tls"], expiry_bucket="critical", days_remaining=3)
+    critical["dns"] = {"nxdomain": False, "errors": []}
+    critical_signals = dossier_module.build_signals(critical)
+    critical_risks = {item["code"]: item for item in critical_signals["risks"]}
+    assert critical_risks["tls_expiring_critical"]["severity"] == "high"
+
+
+def test_markdown_has_signals_section_sorted_and_escaped(router, demo_html, monkeypatch):
+    wire_ok_site(router, demo_html, monkeypatch)
+    data = dossier_module.collect_dossier("demo.example.org")
+
+    markdown = dossier_module.render_markdown(data)
+    assert "## 风险与信号" in markdown
+    assert "| 级别 | 类型 | 维度 | 信号 | 说明 | 依据 |" in markdown
+    section = markdown.split("## 风险与信号", 1)[1].split("## 未能确认", 1)[0]
+    rows = [line for line in section.splitlines() if line.startswith("| ") and "---" not in line]
+    assert rows[0].startswith("| 级别 | 类型")
+    rank = {"高": 0, "中": 1, "提示": 2}
+    severities = [rank[row.split("|")[1].strip()] for row in rows[1:]]
+    assert severities == sorted(severities)
+    assert "`tls.trusted`" in section
+    assert "`dns.spf.policy`" in section
+    assert "- 风险与信号：风险 " in markdown
+    # 同一份数据渲染稳定
+    assert markdown == dossier_module.render_markdown(data)
+
+    english = dossier_module.render_markdown(data, lang="en")
+    assert "## Risks and signals" in english
+    assert "| Severity | Type | Dimension | Code | Message | Basis |" in english
+    assert "风险与信号" not in english
+    assert "- Signals: " in english
+    assert "已确认事实" not in english
+
+
+def test_markdown_signals_escape_untrusted_values():
+    data = minimal_dossier()
+    data["website"] = {
+        "basic": {"url": "https://x.example", "final_url": "https://x.example",
+                  "status_code": 200},
+        "fetch": {"ok": True, "final_url": "https://x.example", "insecure": False},
+        "security_headers": {
+            "hsts": {"present": True, "value": "max-age=1"},
+            "csp": {"present": False, "value": ""},
+        },
+        "assets": {"robots": {"disallow_all": False}},
+        "fingerprint": {"cdn": None, "technologies": []},
+        "icp": {"number": "<script>alert(1)</script> | 京ICP备1号", "kind": "icp"},
+        "contact": {},
+        "errors": [],
+    }
+    markdown = dossier_module.render_markdown(data)
+    section = markdown.split("## 风险与信号", 1)[1].split("## 未能确认", 1)[0]
+    assert "<script>" not in section
+    assert "&lt;script&gt;alert(1)&lt;/script&gt;" in section
+    row = next(line for line in section.splitlines() if "icp_present" in line)
+    assert row.replace("\\|", "").count("|") == 7
+
+
+def test_dossier_falls_back_to_aaaa_ip_when_no_a(router, monkeypatch):
+    def doh(url, params):
+        if "dns-query" not in url and "dns.google" not in url:
+            return None
+        rtype = params.get("type")
+        answers = [{"data": "2606:4700:4700::4444"}] if rtype == "AAAA" else []
+        return FakeResponse(200, json.dumps({"Status": 0, "Answer": answers}))
+
+    router.add_handler(doh)
+    router.add_json(
+        "http://ip-api.com/json/2606:4700:4700::4444",
+        {"status": "success", "query": "2606:4700:4700::4444",
+         "country": "United States", "countryCode": "US"},
+    )
+    monkeypatch.setattr(whois_module, "collect_whois", fake_whois)
+    monkeypatch.setattr(tls_module, "collect_tls", fake_tls)
+
+    def boom(target, enrich=True):
+        raise RuntimeError("homepage parser exploded")
+
+    monkeypatch.setattr(website_module, "collect_website", boom)
+    data = dossier_module.collect_dossier("v6only.example")
+    assert data["dimensions"]["ip"]["status"] == "ok"
+    assert data["ip"]["ip"] == "2606:4700:4700::4444"
+    assert data["ip"]["version"] == 6
+    assert data["ip"]["country"] == "United States"
+    assert data["ip"]["country_code"] == "US"
+    codes = {item["code"] for item in data["signals"]["unknowns"]}
+    assert "website_unverified" in codes

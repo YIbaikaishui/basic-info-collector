@@ -14,8 +14,9 @@ python scripts/cli.py collect dossier acme.example --format md --save acme-repor
 ```
 
 - `website`（主页 + 同站资产）、`dns`、`ip`、`tls` 来自同一次 `collect_website` 运行；`whois` 并发执行。
-- 引用任何内容前先看 `data.dimensions`（或 Markdown 里的 `Dimension status` 表）。`ok` = 干净结果，`partial` = 可用但有保留，`error` = 未采到，`skipped` = 主动未尝试（如无 A 记录）。
-- `--dkim` 追加 4 次 DoH 查询，并把 `dkim_selectors` 并入 `dns`。
+- 引用任何内容前先看 `data.dimensions`（或 Markdown 里的 `Dimension status` 表）。`ok` = 干净结果，`partial` = 可用但有保留，`error` = 未采到，`skipped` = 主动未尝试（如无 A/AAAA 记录）。
+- `data.signals`（Markdown 的 `## 风险与信号`）是确定性规则从数据字段派生的 `{risks, highlights, unknowns}`，每条带 `code`/`severity`/`dimension`/`message`/`basis`/`confidence`；`unknowns` 只表示未确认，不是否定结论。
+- `--dkim` 追加 7 次 DoH 查询（`default`、`google`、`s1`、`s2`、`selector1`、`selector2`、`k1`），并把 `dkim_selectors` / `dkim_errors` 并入 `dns`。
 - `--format md` 报告默认中文；要英文版加 `--lang en`。
 - `--save` 是唯一的写文件方式；不带时报告只到 stdout。
 - 某个维度为 `error` 时，只补跑该维度对应的单采集器（配方 2–5），不必重跑整份档案。
@@ -26,11 +27,11 @@ python scripts/cli.py collect dossier acme.example --format md --save acme-repor
 
 ```bash
 python scripts/cli.py collect dns acme.example        # A/AAAA + NS + MX + TXT
-python scripts/cli.py collect ip acme.example         # 第一条 A 记录的 ASN / 组织 / 国家
-python scripts/cli.py collect tls acme.example        # 签发者、SAN、有效期
+python scripts/cli.py collect ip acme.example         # 第一条 A（无则 AAAA）记录的 ASN / 组织 / 国家
+python scripts/cli.py collect tls acme.example        # 签发者、SAN、有效期、协商协议
 ```
 
-按链读：`dns.records.A` → `ip.asn` / `ip.as_org` / `ip.isp` → `tls.issuer`。若 `ip.source` 是 `ip-api` 或 `ipinfo`，归属字段就是该服务返回的内容；若 `ip.error` 有值，就写"归属未确认"。出现 CDN（`website.fingerprint.cdn`，或 AS 名含 `cloudflare` / `akamai`）意味着 IP 归属方是 CDN，不一定是运营者。
+按链读：`dns.records.A`（或 `AAAA`）→ `ip.asn` / `ip.as_org` / `ip.isp` → `tls.issuer`。`ip.country` 是英文全名，`ip.country_code` 是 ISO2。若 `ip.source` 是 `ip-api` 或 `ipinfo`，归属字段就是该服务返回的内容；若 `ip.error` 有值，就写"归属未确认"。出现 CDN（`website.fingerprint.cdn`，或 AS 名含 `cloudflare` / `akamai`）意味着 IP 归属方是 CDN，不一定是运营者。
 
 ## 配方 3 —— 邮件安全态势
 
@@ -40,11 +41,12 @@ python scripts/cli.py collect tls acme.example        # 签发者、SAN、有效
 python scripts/cli.py collect dns acme.example --dkim
 ```
 
-- `spf.present` / `spf.policy` / `spf.notes`——SPF 记录及其 `all` 策略解读。
-- `dmarc.present` / `dmarc.policy` / `dmarc.pct`——DMARC 策略。
-- `mx` / `email_provider`——由 MX 主机名**推断**出的服务商，标注为推断。
-- `dkim_selectors`——只探测 `default`、`google`、`s1`、`s2`。为空只表示"常见 selector 都未命中"，绝不说"没有 DKIM"。
-- 若 `dns.errors` 非空，失败记录类型对应的邮件态势属于**未确认**——不要从失败的查询断言"没有 SPF"。
+- `spf.present` / `spf.policy` / `spf.notes`——SPF 记录及其 `all` 策略解读；`spf.records` / `spf.valid` / `spf.issues` / `spf.lookup_count` / `spf.redirect` 给出多条记录、缺失 `all`、`+all`/`?all`、lookup 超 10 等确定性检查。
+- `dmarc.present` / `dmarc.policy` / `dmarc.pct` / `dmarc.ruf` / `dmarc.fo` / `dmarc.adkim` / `dmarc.aspf` / `dmarc.sp` / `dmarc.issues`——DMARC 深解析；先读 `dmarc.checked`：`false` 且 `dmarc.error` 非空表示查询失败（同时进 `dns.errors`），**不是**"没有 DMARC"；只有 `checked: true, present: false` 才是确认缺失。
+- `mail_security{grade: strong|moderate|weak|unknown, confidence, scope, signals[], unknowns[]}`——仅基于公开 SPF/DMARC/MX 的确定性评级；`unknowns` 非空时对应维度是未确认。
+- `mx` / `email_provider`——由 MX 主机名**推断**出的服务商（后缀边界匹配；`null_mx` 标记 `0 .` 空 MX），标注为推断。
+- `dkim_selectors`——探测 `default`、`google`、`s1`、`s2`、`selector1`、`selector2`、`k1`。为空只表示"常见 selector 都未命中"，绝不说"没有 DKIM"；selector 查询失败记录在 `dkim_errors`。
+- 若 `dns.errors` 非空，失败记录类型对应的邮件态势属于**未确认**（含 `DMARC:` 与 `TXT:` 失败项）——不要从失败的查询断言"没有 SPF / DMARC"。
 
 ## 配方 4 —— 账号公开足迹
 
@@ -79,8 +81,10 @@ python scripts/cli.py collect website https://acme.example --no-enrich
 | `website` | 主页抓取成功（2xx）且 robots/sitemap/favicon 无 unknown | 主页返回 HTTP ≥ 400、无状态码，或主页 2xx 但站点资产有 `state: "unknown"` | 抓取失败（`fetch: ...`）或意外异常 | — |
 | `dns` | 无 DoH 错误 | 部分记录返回，部分查询失败 | 全部查询失败 | — |
 | `whois` | 注册局返回可用字段 | 没有返回可用字段（已脱敏/为空） | 设置了 `error`，如 `timed out` | — |
-| `ip` | IP 已解析且返回归属 | — | 归属服务全失败 | 无 A 记录 / 关闭 enrich |
+| `ip` | IP 已解析且返回归属 | — | 归属服务全失败 | 无 A/AAAA 记录 / 关闭 enrich |
 | `tls` | 证书读到且受信任 | 证书读到但不受信任 | 握手失败 / 超时 | 关闭 enrich |
+
+`data.signals` 把规则派生的风险 / 亮点 / 未确认信号分开列出：只有确定性字段命中规则才进 `risks`（如 `tls_expired`、`tls_weak_protocol`、`spf_permissive`、`dmarc_policy_none`、`domain_nxdomain`），正向事实进 `highlights`，`error`/`partial`/`skipped` 维度与 `dmarc.checked: false` / TXT 查询失败只进 `unknowns`（`*_unverified`、`dmarc_unchecked`、`spf_unchecked`、`mail_security_unknown`）。
 
 `data.errors` 把每个 `error` / `partial` 维度扁平化为 `"<dimension>: <reason>"`。站点资产 unknown（robots/sitemap/favicon 被 401/403/429/5xx、超时或连接失败挡住）会进入 `website` 的 `partial` 原因，并汇总进 `website.errors` / `website.asset_errors`；此时 `exists: null` 只代表未能确认，Markdown 报告把它列在「未能确认」，且不会在主页非 2xx 或有抓取错误时声称"首页未发现邮箱/电话"。
 
@@ -97,7 +101,7 @@ python scripts/cli.py collect website https://acme.example --no-enrich
 | `socket` | `error` | 标准库 `socket` 不可用 | Python 构建损坏 |
 | `cryptography` | `off` | 可选包缺失 | 正常：只影响不受信任证书的 DER 解码，无需处理 |
 | `doh` | `ok` | 主 DoH（Cloudflare）应答 | — |
-| `doh` | `degraded` | 主端点失败，Google 兜底应答 | DNS 可用但更慢；`records_source` 会是 Google 端点 |
+| `doh` | `degraded` | 主端点失败（含 SERVFAIL/REFUSED 等非 0/3 DNS status），Google 兜底应答；detail 标注端点与 `DNS status N` | DNS 可用但更慢；`records_source` 会是 Google 端点 |
 | `doh` | `error` | 所有 DoH 端点都未应答 | DoH/443 被拦或网络中断；`collect dns` 会出现 `dns.errors` |
 | `ip_geo` | `ok` | ip-api 应答 | — |
 | `ip_geo` | `degraded` | ip-api 失败，ipinfo 兜底应答 | IP 归属仍可通过兜底工作（`ip.source == "ipinfo"`） |
@@ -106,7 +110,7 @@ python scripts/cli.py collect website https://acme.example --no-enrich
 | `whois_43` | `degraded` | 已连接但未返回数据 | TCP 43 可达但缓慢/异常；WHOIS 可能仍可用或超时 |
 | `whois_43` | `error` | TCP 43 不可达或超时 | 端口 43 被防火墙/代理拦截；`collect whois` 会返回 `error: "timed out"` |
 | `tls` | `ok` | 到 example.com 的校验握手成功 | — |
-| `tls` | `degraded` | 读到证书但不受信任 | 本地信任库或拦截代理问题；采集仍能读到证书 |
+| `tls` | `degraded` | 读到证书但不受信任，或协商了弱协议（SSLv2/SSLv3/TLSv1/1.0/1.1） | 本地信任库或拦截代理问题；采集仍能读到证书。detail 带 `tls=` 与 `expiry_bucket=` |
 | `tls` | `error` | 握手失败 | TCP 443 出站被拦或被拦截；`collect tls` 会报 `ok: false` |
 | 不带 `--probe` 时的探针行 | `off` | 未请求实测 | 运行 `doctor --probe` 测连通性 |
 

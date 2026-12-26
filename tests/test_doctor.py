@@ -266,3 +266,71 @@ def test_doctor_compact_is_single_line_json(capsys):
     assert len(lines) == 1
     payload = json.loads(lines[0])
     assert payload["command"] == "doctor"
+
+
+# ---- B1-8 / B1-9 探针细节 ----------------------------------------------------
+
+
+def test_probe_doh_servfail_detail_has_dns_status_not_http_200(router):
+    router.add_json(
+        "https://cloudflare-dns.com/dns-query",
+        {"Status": 2, "Comment": "SERVFAIL"},
+    )
+    router.add_json(
+        "https://dns.google/resolve",
+        {"Status": 0, "Answer": [{"data": "93.184.216.34"}]},
+    )
+    status, detail = doctor_module.probe_doh()
+    assert status == "degraded"
+    assert "DNS status 2" in detail
+    assert "HTTP 200" not in detail
+    assert "fallback" in detail
+
+
+def test_probe_doh_all_servfail_reports_dns_status(router):
+    router.add_json(
+        "https://cloudflare-dns.com/dns-query",
+        {"Status": 5, "Comment": "REFUSED"},
+    )
+    router.add_json("https://dns.google/resolve", {"Status": 2})
+    status, detail = doctor_module.probe_doh()
+    assert status == "error"
+    assert "DNS status 5" in detail
+    assert "DNS status 2" in detail
+    assert "HTTP 200" not in detail
+
+
+def test_probe_doh_non_json_200_not_reported_as_bare_http_200(router):
+    router.add("https://cloudflare-dns.com/dns-query", text="<html>oops</html>")
+    router.add("https://dns.google/resolve", text="<html>oops</html>")
+    status, detail = doctor_module.probe_doh()
+    assert status == "error"
+    assert "non-JSON" in detail
+    assert "DNS status" not in detail
+
+
+def test_probe_tls_reports_version_and_expiry_bucket(monkeypatch, router):
+    result = _ok_tls_result()
+    result["tls_version"] = "TLSv1.3"
+    result["expiry_bucket"] = "ok"
+    result["weak_protocol"] = False
+    monkeypatch.setattr(
+        doctor_module.tls_module, "collect_tls", lambda host, timeout=5.0: result
+    )
+    status, detail = doctor_module.probe_tls()
+    assert status == "ok"
+    assert "tls=TLSv1.3" in detail
+    assert "expiry_bucket=ok" in detail
+
+
+def test_probe_tls_weak_protocol_is_degraded(monkeypatch):
+    result = _ok_tls_result()
+    result["tls_version"] = "TLSv1"
+    result["weak_protocol"] = True
+    monkeypatch.setattr(
+        doctor_module.tls_module, "collect_tls", lambda host, timeout=5.0: result
+    )
+    status, detail = doctor_module.probe_tls()
+    assert status == "degraded"
+    assert "weak protocol" in detail
+    assert "TLSv1" in detail

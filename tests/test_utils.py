@@ -84,3 +84,9 @@ def test_normalize_url_uppercase_scheme_not_double_prefixed():
 def test_base_url_handles_uppercase_scheme_and_ipv6():
     assert base_url("HTTPS://Example.com/a/b") == "https://Example.com"
     assert base_url("https://[2001:db8::1]:8443/a") == "https://[2001:db8::1]:8443"
+
+
+def test_unused_crt_sh_rate_limit_config_removed():
+    from core import utils
+
+    assert "crt.sh" not in utils.rate_limiter._intervals

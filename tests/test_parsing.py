@@ -205,3 +205,202 @@ def test_fingerprint_empty_input_yields_nothing():
 def test_is_behind_cdn():
     assert fingerprint.is_behind_cdn({"cf-ray": "x"}) is True
     assert fingerprint.is_behind_cdn({"Server": "nginx"}) is False
+
+
+# ---- B1-10 技术指纹精硬 ------------------------------------------------------
+
+
+def _tech(result, name):
+    return next((item for item in result["technologies"] if item["name"] == name), None)
+
+
+def test_fingerprint_no_longer_flags_generic_app_or_static_js():
+    result = fingerprint.detect({}, '<div id="app"></div><script src="/_app/main.js"></script>')
+    assert result["technologies"] == []
+    assert result["framework"] is None
+
+    static_result = fingerprint.detect({}, '<script src="/static/js/app.js"></script>')
+    assert static_result["technologies"] == []
+
+
+def test_fingerprint_react_requires_script_context():
+    plain = fingerprint.detect({}, "please load react.js from the docs")
+    assert _tech(plain, "React") is None
+
+    minified = fingerprint.detect({}, '<script src="https://cdn.example/react.min.js"></script>')
+    react = _tech(minified, "React")
+    assert react is not None
+    assert react["confidence"] == "medium"
+    assert any("script src react*.js" in evidence for evidence in react["evidence"])
+
+    versioned = fingerprint.detect({}, "<script src='/assets/react.js?v=18'></script>")
+    assert _tech(versioned, "React") is not None
+
+    marker = fingerprint.detect({}, '<div data-reactroot=""></div>')
+    assert _tech(marker, "React")["confidence"] == "high"
+
+
+def test_fingerprint_vue_script_and_scoped_marker():
+    script = fingerprint.detect({}, '<script src="/js/vue.min.js"></script>')
+    vue = _tech(script, "Vue")
+    assert vue is not None
+    assert vue["confidence"] == "medium"
+
+    scoped = fingerprint.detect({}, '<div data-v-7a7a37b1></div>')
+    vue_scoped = _tech(scoped, "Vue")
+    assert vue_scoped is not None
+    assert vue_scoped["confidence"] == "high"
+    assert any("data-v" in evidence for evidence in vue_scoped["evidence"])
+
+
+def test_fingerprint_confidence_upgrades_with_stronger_evidence():
+    result = fingerprint.detect(
+        {},
+        '<script src="/js/react.min.js"></script><div data-reactroot></div>',
+    )
+    react = _tech(result, "React")
+    assert react["confidence"] == "high"
+    assert len(react["evidence"]) == 2
+
+
+def test_fingerprint_every_technology_has_valid_confidence():
+    result = fingerprint.detect(
+        {
+            "Server": "nginx",
+            "X-Powered-By": "PHP/8.2",
+            "X-Vercel-Id": "abc",
+            "CF-RAY": "xyz-LAX",
+        },
+        '<meta name="generator" content="WordPress 6.4"><div data-v-12345678></div>',
+    )
+    assert result["technologies"]
+    for item in result["technologies"]:
+        assert item["confidence"] in {"high", "medium", "low"}
+        assert item["evidence"]
+    assert _tech(result, "Vercel")["category"] == "hosting"
+    assert _tech(result, "Vercel")["confidence"] == "high"
+    assert _tech(result, "WordPress")["confidence"] == "high"
+    assert _tech(result, "Cloudflare")["confidence"] == "high"
+
+
+def test_fingerprint_expanded_high_signal_rules():
+    fly = fingerprint.detect({"Fly-Request-Id": "id", "Server": "Caddy"}, "")
+    assert _tech(fly, "Fly.io")["category"] == "hosting"
+    assert _tech(fly, "Caddy")["category"] == "web-server"
+
+    drupal = fingerprint.detect({"X-Drupal-Cache": "HIT"}, "")
+    assert _tech(drupal, "Drupal")["category"] == "cms"
+    assert drupal["cms"] == "Drupal"
+
+    nextjs = fingerprint.detect({"X-Powered-By": "Next.js"}, "")
+    assert nextjs["framework"] == "Next.js"
+
+    webflow = fingerprint.detect({}, "<html data-wf-site='abc'></html>")
+    assert _tech(webflow, "Webflow")["category"] == "cms"
+
+    angular = fingerprint.detect({}, '<app-root ng-version="17.0.0"></app-root>')
+    assert _tech(angular, "Angular")["confidence"] == "high"
+
+
+# ---- B1-11 联系方式 / 电话精硬 ------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ("电话：+86 138-0013-8000", ["13800138000"]),
+        ("电话：8613800138000", ["13800138000"]),
+        ("电话：+86-138-0013-8000", ["13800138000"]),
+        ("电话：138 0013 8000", ["13800138000"]),
+        ("电话：13800138000", ["13800138000"]),
+        ("订单号 202413800138000123", []),
+        ("编号 9138001380000", []),
+        ("长单号 138001380001234", []),
+    ],
+)
+def test_mobile_extraction_respects_digit_boundaries_and_normalizes(text, expected):
+    assert contacts.extract_phones(text) == expected
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ("座机：010-88886666", ["01088886666"]),
+        ("座机：0755-1234567", ["07551234567"]),
+        ("座机：0755 1234 5678", ["075512345678"]),
+        ("座机：0571-8888888", ["05718888888"]),
+        ("座机：021 8888 6666", ["02188886666"]),
+        ("编号 010888866661", []),
+        ("编号 0755123456789012", []),
+    ],
+)
+def test_landline_extraction_supports_three_and_four_digit_area_codes(text, expected):
+    assert contacts.extract_phones(text) == expected
+
+
+def test_extract_phones_mobiles_before_landlines_and_deduped():
+    text = "010-88886666 和 0755-1234567 以及 +86 138-0013-8000 和 13800138000"
+    assert contacts.extract_phones(text) == [
+        "13800138000",
+        "01088886666",
+        "07551234567",
+    ]
+
+
+def test_extract_emails_mailto_entities_and_dedupe():
+    html = (
+        '<a href="mailto:Sales@Example.com?subject=Hi">mail</a>'
+        '<a href="mailto:ops%40example.org,dev%40example.org">team</a>'
+        "<p>sales&#64;example.com &amp; Sales@Example.com</p>"
+        "<img src='logo@2x.png'>"
+        '<a href="mailto:logo@2x.png">bad</a>'
+    )
+    emails = contacts.extract_emails(html)
+    assert emails == ["sales@example.com", "ops@example.org", "dev@example.org"]
+    assert all(not email.endswith(".png") for email in emails)
+
+
+def test_github_reserved_includes_orgs_packages_codespaces():
+    html = (
+        '<a href="https://github.com/orgs">orgs</a>'
+        '<a href="https://github.com/packages">packages</a>'
+        '<a href="https://github.com/codespaces">codespaces</a>'
+        '<a href="https://github.com/demo-org">real</a>'
+    )
+    social = contacts.extract_social(html)
+    assert social["github"] == ["https://github.com/demo-org"]
+    for word in ("orgs", "packages", "codespaces"):
+        assert word in contacts.GITHUB_RESERVED
+
+
+def test_phone_module_reuses_contacts_extraction():
+    from core import phone
+
+    text = "手机 +86 138-0013-8000，座机 0755-1234567，长单号 202413800138000123"
+    assert phone.extract_phones_from_text(text) == contacts.extract_phones(text)
+    assert phone.extract_phones_from_text(text) == ["13800138000", "07551234567"]
+    assert phone.extract_phones_from_text("") == []
+
+
+@pytest.mark.parametrize(
+    "raw, expected_type, expected_phone, expected_valid",
+    [
+        ("13800138000", "mobile", "13800138000", True),
+        ("+86 138-0013-8000", "mobile", "13800138000", True),
+        ("8613800138000", "mobile", "13800138000", True),
+        ("010-88886666", "landline", "01088886666", True),
+        ("0755-1234567", "landline", "07551234567", True),
+        ("0755 1234 5678", "landline", "075512345678", True),
+        ("12345", "unknown", "12345", False),
+        ("1380013800", "unknown", "1380013800", False),
+        ("0532-123", "unknown", "0532-123", False),
+    ],
+)
+def test_validate_phone(raw, expected_type, expected_phone, expected_valid):
+    from core import phone
+
+    result = phone.validate_phone(raw)
+    assert result["type"] == expected_type
+    assert result["valid"] is expected_valid
+    if expected_valid:
+        assert result["phone"] == expected_phone

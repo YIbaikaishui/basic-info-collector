@@ -102,7 +102,11 @@ def check_cryptography() -> Tuple[str, str]:
     try:
         import cryptography
     except Exception:  # noqa: BLE001
-        return "off", "optional: not installed; untrusted certificates cannot be DER-decoded"
+        return (
+            "off",
+            "optional: not installed; untrusted certificates cannot be DER-decoded "
+            "(install with pip install cryptography)",
+        )
     return "ok", f"cryptography {getattr(cryptography, '__version__', 'unknown')}"
 
 
@@ -122,15 +126,28 @@ def probe_doh() -> Tuple[str, str]:
             rate_key="doh",
         )
         payload = result.json()
-        if isinstance(payload, dict) and payload.get("Status") == 0:
-            if index == 0:
-                return "ok", f"{endpoint} answered an A query for example.com"
-            primary_error = errors[0] if errors else "no usable answer"
-            return (
-                "degraded",
-                f"primary {endpoints[0]} failed ({primary_error}); fallback {endpoint} answered",
+        if isinstance(payload, dict):
+            status = payload.get("Status")
+            if status == 0:
+                if index == 0:
+                    return "ok", f"{endpoint} answered an A query for example.com"
+                primary_error = errors[0] if errors else "no usable answer"
+                return (
+                    "degraded",
+                    f"primary {endpoints[0]} failed ({primary_error}); fallback {endpoint} answered",
+                )
+            detail = f"{endpoint}: DNS status {status if status is not None else 'missing'}"
+            comment = str(payload.get("Comment") or "").strip()
+            if comment:
+                detail += f" ({comment})"
+            errors.append(detail)
+            continue
+        if result.error:
+            errors.append(f"{endpoint}: {result.error}")
+        else:
+            errors.append(
+                f"{endpoint}: non-JSON response (status={result.status or 'n/a'})"
             )
-        errors.append(result.error or f"HTTP {result.status or 'n/a'}")
     return "error", "no DoH endpoint answered: " + "; ".join(errors)
 
 
@@ -167,11 +184,20 @@ def probe_tls() -> Tuple[str, str]:
     """对 example.com 做一次带校验的 TLS 握手。"""
     result = tls_module.collect_tls("example.com", timeout=PROBE_TIMEOUT)
     if result.get("ok") and result.get("trusted"):
-        return (
-            "ok",
+        if result.get("weak_protocol"):
+            return (
+                "degraded",
+                f"example.com negotiated weak protocol {result.get('tls_version')}",
+            )
+        detail = (
             "example.com certificate trusted, issuer="
-            f"{result.get('issuer')}, days_remaining={result.get('days_remaining')}",
+            f"{result.get('issuer')}, days_remaining={result.get('days_remaining')}"
         )
+        if result.get("tls_version"):
+            detail += f", tls={result.get('tls_version')}"
+        if result.get("expiry_bucket"):
+            detail += f", expiry_bucket={result.get('expiry_bucket')}"
+        return "ok", detail
     if result.get("ok"):
         reason = result.get("verification_error") or result.get("error") or "unknown"
         return "degraded", f"certificate read but not trusted: {reason}"

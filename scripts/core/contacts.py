@@ -12,20 +12,26 @@
 
 from __future__ import annotations
 
+import html as html_lib
 import re
 from typing import Any, Dict, List, Optional
+from urllib.parse import unquote
 
 EMAIL_RE = re.compile(r"[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}")
+MAILTO_RE = re.compile(r"mailto:([^\"'<>\s?]+)", re.IGNORECASE)
 # 图片文件名里经常出现 "a@2x.png"，会被邮箱正则误吞
 EMAIL_FALSE_POSITIVES = {
     ".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp", ".ico",
     ".css", ".js", ".json", ".xml", ".mp4", ".webm",
 }
 
-MOBILE_RE = re.compile(r"(?:\+?86)?1[3-9]\d{9}")
-# 固话常见写法带区号分隔符：010-88886666 / 021 8888 6666
+# 手机号：数字边界内匹配，支持 +86 / 86 前缀与空格/连字符分隔，归一化为 11 位
+MOBILE_RE = re.compile(
+    r"(?<!\d)(?:\+?86[\s-]?)?(1[3-9]\d)[\s-]?(\d{4})[\s-]?(\d{4})(?!\d)"
+)
+# 固话：大陆 3/4 位区号（010、02X、0[3-9]XX）+ 7-8 位号码，支持分隔符（如 010-88886666 / 0755 1234 5678）
 LANDLINE_RE = re.compile(
-    r"(?:010|020|021|022|023|024|025|027|028|029)[\s-]?\d{3,4}[\s-]?\d{4}"
+    r"(?<!\d)(0(?:10|2\d|[3-9]\d{2}))[\s-]?(\d{3,4})[\s-]?(\d{4})(?!\d)"
 )
 
 ADDRESS_RE = re.compile(r"(?:地址|address)[：:]\s*([^\n<]{6,80})", re.IGNORECASE)
@@ -55,6 +61,10 @@ GITHUB_RESERVED = {
     "about", "features", "pricing", "login", "join", "explore", "topics",
     "trending", "collections", "sponsors", "readme", "site", "apps", "marketplace",
     "security", "enterprise", "team", "contact", "settings", "notifications",
+    "orgs", "organizations", "packages", "codespaces", "account", "signup",
+    "signin", "session", "sessions", "dashboard", "pulls", "issues", "search",
+    "new", "users", "repositories", "stars", "watching", "gist", "gists",
+    "discussions", "customer-stories", "solutions", "resources", "docs", "mobile",
 }
 
 LINK_RE = re.compile(r"""href=["']([^"']+)["']""", re.IGNORECASE)
@@ -72,21 +82,41 @@ def _dedupe(values: List[str], limit: int) -> List[str]:
     return out
 
 
+def _valid_email(candidate: str) -> str:
+    """校验候选邮箱并统一小写；资源文件名后缀（a@2x.png）一律过滤。"""
+    email = (candidate or "").strip().strip(".").lower()
+    if not email or not EMAIL_RE.fullmatch(email):
+        return ""
+    if any(email.endswith(suffix) for suffix in EMAIL_FALSE_POSITIVES):
+        return ""
+    return email
+
+
 def extract_emails(html: str, limit: int = 10) -> List[str]:
+    """从 HTML 抽邮箱：先解 HTML 实体，再扫正文与 ``mailto:``（含 URL 编码地址）。"""
+    decoded = html_lib.unescape(html or "")
     found: List[str] = []
-    for match in EMAIL_RE.finditer(html or ""):
-        email = match.group(0).lower()
-        if any(email.endswith(suffix) for suffix in EMAIL_FALSE_POSITIVES):
-            continue
-        found.append(email)
+    for match in EMAIL_RE.finditer(decoded):
+        email = _valid_email(match.group(0))
+        if email:
+            found.append(email)
+    for match in MAILTO_RE.finditer(decoded):
+        address = unquote(match.group(1)).strip()
+        for part in address.split(","):
+            email = _valid_email(part)
+            if email:
+                found.append(email)
     return _dedupe(found, limit)
 
 
 def extract_phones(html: str, limit: int = 10) -> List[str]:
+    """抽手机号与固话并归一化为纯数字（手机 11 位；固话为区号+号码）。"""
     haystack = html or ""
-    found = MOBILE_RE.findall(haystack) + LANDLINE_RE.findall(haystack)
-    # 010-88886666 与 01088886666 是同一个号，统一成纯数字便于去重比对
-    normalized = [re.sub(r"[\s-]", "", item) for item in found]
+    normalized: List[str] = []
+    for match in MOBILE_RE.finditer(haystack):
+        normalized.append(match.group(1) + match.group(2) + match.group(3))
+    for match in LANDLINE_RE.finditer(haystack):
+        normalized.append(match.group(1) + match.group(2) + match.group(3))
     return _dedupe(normalized, limit)
 
 
