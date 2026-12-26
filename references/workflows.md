@@ -1,116 +1,118 @@
-# Workflows & troubleshooting
+返回 [主入口](../SKILL.md)。
 
-Multi-step recipes on top of the single collectors, plus the doctor troubleshooting table. Load this when a task spans several commands, runs in batch, or a command returned errors. Field names live in [output-contract.md](./output-contract.md); report layout lives in [report-template.md](./report-template.md).
+# 工作流与排障
 
-## Recipe 1 — One-shot due-diligence dossier
+在单采集器之上组合出的多步配方，以及 doctor 排障表。任务跨多条命令、批量运行，或某条命令返回错误时加载本页。字段名见 [输出契约](output-contract.md)，报告版式见 [报告模板](report-template.md)。
 
-Use when the user wants "the whole picture" of a domain and does not need per-step control.
+## 配方 1 —— 一次成型的尽调档案
 
-```bash
-python cli.py doctor                                   # optional pre-flight, offline
-python cli.py collect dossier acme.example --format md --save acme-report.md
-```
-
-- `website` (homepage + same-host assets), `dns`, `ip`, `tls` come from a single `collect_website` run; `whois` runs in parallel.
-- Check `data.dimensions` (or the `Dimension status` table in Markdown) before quoting anything. `ok` = clean result, `partial` = usable with caveats, `error` = not collected, `skipped` = deliberately not attempted (e.g. no A record).
-- `--dkim` adds 4 DoH queries and merges `dkim_selectors` into `dns`.
-- `--save` is the only way a file is written; without it the report goes to stdout only.
-- Re-run a single dimension instead of the whole dossier when one dimension is `error` (recipes 2–5).
-
-## Recipe 2 — Host ownership chain
-
-Question: "Who hosts / runs this site?"
+用户想要一个域名的"全貌"、且不需要逐步控制时使用。
 
 ```bash
-python cli.py collect dns acme.example        # A/AAAA + NS + MX + TXT
-python cli.py collect ip acme.example         # ASN / org / country of the first A record
-python cli.py collect tls acme.example        # issuer, SANs, validity
+python scripts/cli.py doctor                                   # 可选的前置自检，离线
+python scripts/cli.py collect dossier acme.example --format md --save acme-report.md
 ```
 
-Read the chain: `dns.records.A` → `ip.asn` / `ip.as_org` / `ip.isp` → `tls.issuer`. If `ip.source` is `ip-api` or `ipinfo`, the owner fields are what that provider returned; if `ip.error` is set, say ownership was not confirmed. CDN presence (`website.fingerprint.cdn` or a `cloudflare`/`akamai` AS name) means the IP owner is the CDN, not necessarily the operator.
+- `website`（主页 + 同站资产）、`dns`、`ip`、`tls` 来自同一次 `collect_website` 运行；`whois` 并发执行。
+- 引用任何内容前先看 `data.dimensions`（或 Markdown 里的 `Dimension status` 表）。`ok` = 干净结果，`partial` = 可用但有保留，`error` = 未采到，`skipped` = 主动未尝试（如无 A 记录）。
+- `--dkim` 追加 4 次 DoH 查询，并把 `dkim_selectors` 并入 `dns`。
+- `--save` 是唯一的写文件方式；不带时报告只到 stdout。
+- 某个维度为 `error` 时，只补跑该维度对应的单采集器（配方 2–5），不必重跑整份档案。
 
-## Recipe 3 — Mail posture
+## 配方 2 —— 主机归属链
 
-Question: "Can this domain send mail, and is it protected?"
+问题："这个网站托管在谁那里 / 谁在运营？"
 
 ```bash
-python cli.py collect dns acme.example --dkim
+python scripts/cli.py collect dns acme.example        # A/AAAA + NS + MX + TXT
+python scripts/cli.py collect ip acme.example         # 第一条 A 记录的 ASN / 组织 / 国家
+python scripts/cli.py collect tls acme.example        # 签发者、SAN、有效期
 ```
 
-- `spf.present` / `spf.policy` / `spf.notes` — SPF record and its `all` policy interpretation.
-- `dmarc.present` / `dmarc.policy` / `dmarc.pct` — DMARC policy.
-- `mx` / `email_provider` — provider **inferred** from MX hostnames; label it as an inference.
-- `dkim_selectors` — only probes `default`, `google`, `s1`, `s2`. Empty means "none of the common selectors matched", never "no DKIM".
-- If `dns.errors` is non-empty, the mail posture is **unverified** for the failed record types — do not claim "no SPF" from a failed query.
+按链读：`dns.records.A` → `ip.asn` / `ip.as_org` / `ip.isp` → `tls.issuer`。若 `ip.source` 是 `ip-api` 或 `ipinfo`，归属字段就是该服务返回的内容；若 `ip.error` 有值，就写"归属未确认"。出现 CDN（`website.fingerprint.cdn`，或 AS 名含 `cloudflare` / `akamai`）意味着 IP 归属方是 CDN，不一定是运营者。
 
-## Recipe 4 — Public account footprint
+## 配方 3 —— 邮件安全态势
+
+问题："这个域名能发信吗？有没有做防护？"
 
 ```bash
-python cli.py collect account github octocat --probe
+python scripts/cli.py collect dns acme.example --dkim
 ```
 
-- Supported: `github`, `zhihu`, `bilibili`, `juejin`, `weibo` (aliases accepted; see output-contract).
-- `bilibili` needs a numeric UID; `juejin` and `weibo` return `exists: null` with a reason.
-- `exists: false` only comes from a clear not-found signal. `exists: null` with `error` (blocked / rate-limited / no reliable signal) means unknown — never "does not exist".
+- `spf.present` / `spf.policy` / `spf.notes`——SPF 记录及其 `all` 策略解读。
+- `dmarc.present` / `dmarc.policy` / `dmarc.pct`——DMARC 策略。
+- `mx` / `email_provider`——由 MX 主机名**推断**出的服务商，标注为推断。
+- `dkim_selectors`——只探测 `default`、`google`、`s1`、`s2`。为空只表示"常见 selector 都未命中"，绝不说"没有 DKIM"。
+- 若 `dns.errors` 非空，失败记录类型对应的邮件态势属于**未确认**——不要从失败的查询断言"没有 SPF"。
 
-## Recipe 5 — Website-only snapshot (no external lookups)
+## 配方 4 —— 账号公开足迹
 
 ```bash
-python cli.py collect website https://acme.example --no-enrich
+python scripts/cli.py collect account github octocat --probe
 ```
 
-Skips DNS/IP/TLS; still fetches homepage, robots.txt, sitemap candidates, favicon candidates. Use when the network to DoH / ip-api is known to be blocked, or when only page content and contacts matter. `data.info.dns/ip/tls` stay structurally complete with `"enrich disabled"` in their error fields.
+- 支持：`github`、`zhihu`、`bilibili`、`juejin`、`weibo`（接受别名，见输出契约）。
+- `bilibili` 需要数字 UID；`juejin` 与 `weibo` 返回 `exists: null` 并附原因。
+- `exists: false` 只来自明确的未找到信号。`exists: null` 且带 `error`（被拦 / 限流 / 无可靠信号）表示未知——绝不说"不存在"。
 
-## Batch runs
+## 配方 5 —— 仅网站快照（不做外部查询）
 
-- One target per call. Keep batches small and sequential; the built-in rate limiter already spaces DoH (0.25s) and ip-api (1.4s) calls.
-- Reuse `collect dossier` instead of chaining five commands per target — it avoids duplicate homepage and DNS work.
-- Check the target's `robots.txt` and terms before crawling a list of sites; every run makes direct requests to the target.
+```bash
+python scripts/cli.py collect website https://acme.example --no-enrich
+```
 
-## Reading `collect dossier` statuses
+跳过 DNS/IP/TLS；仍抓取主页、robots.txt、sitemap 候选与 favicon 候选。适用于已知到 DoH / ip-api 的网络被拦，或只关心页面内容与联系方式的情况。`data.info.dns/ip/tls` 保持结构完整，错误字段为 `"enrich disabled"`。
 
-| Dimension | `ok` | `partial` | `error` | `skipped` |
+## 批量运行
+
+- 每次调用一个目标。批量时保持小规模、串行执行；内置限速器已为 DoH（0.25 秒）与 ip-api（1.4 秒）留出间隔。
+- 每个目标优先用 `collect dossier`，而不是串五条命令——它避免了重复的主页与 DNS 工作。
+- 批量抓取前先看目标的 `robots.txt` 与条款；每次运行都会直接请求目标。
+
+## 解读 `collect dossier` 状态
+
+| 维度 | `ok` | `partial` | `error` | `skipped` |
 |---|---|---|---|---|
-| `website` | homepage fetched (2xx/3xx) | homepage returned HTTP ≥ 400 or no status | fetch failed (`fetch: ...`) or unexpected exception | — |
-| `dns` | no DoH errors | some records returned, some queries failed | all queries failed | — |
-| `whois` | registry returned usable fields | no usable fields returned (redacted/empty) | `error` set, e.g. `timed out` | — |
-| `ip` | IP resolved and owner returned | — | geo providers failed | no A record / enrich disabled |
-| `tls` | certificate read and trusted | certificate read but not trusted | handshake failed / timed out | enrich disabled |
+| `website` | 主页抓取成功（2xx/3xx） | 主页返回 HTTP ≥ 400 或无状态码 | 抓取失败（`fetch: ...`）或意外异常 | — |
+| `dns` | 无 DoH 错误 | 部分记录返回，部分查询失败 | 全部查询失败 | — |
+| `whois` | 注册局返回可用字段 | 没有返回可用字段（已脱敏/为空） | 设置了 `error`，如 `timed out` | — |
+| `ip` | IP 已解析且返回归属 | — | 归属服务全失败 | 无 A 记录 / 关闭 enrich |
+| `tls` | 证书读到且受信任 | 证书读到但不受信任 | 握手失败 / 超时 | 关闭 enrich |
 
-`data.errors` flattens every `error` / `partial` dimension as `"<dimension>: <reason>"`.
+`data.errors` 把每个 `error` / `partial` 维度扁平化为 `"<dimension>: <reason>"`。
 
-## Doctor troubleshooting
+## doctor 排障表
 
-`python cli.py doctor` is offline and instant. `python cli.py doctor --probe` adds live checks (each capped at ~5s). Output is always `status: "success"` with exit code 0; read `data.checks[].status` (`ok | degraded | off | error`) and `data.overall`.
+`python scripts/cli.py doctor` 离线且瞬时完成。`python scripts/cli.py doctor --probe` 追加实测检查（每项上限约 5 秒）。输出恒为 `status: "success"` 且退出码 0；读 `data.checks[].status`（`ok | degraded | off | error`）与 `data.overall`。
 
-| Check | Status | Meaning | What to do |
+| 检查项 | 状态 | 含义 | 怎么处理 |
 |---|---|---|---|
-| `python` | `error` | Python below 3.8 | Upgrade Python; nothing else will work reliably |
-| `requests` | `error` | `requests` not importable | `pip install -r requirements.txt` |
-| `python-whois` | `error` | `python-whois` not importable | `pip install -r requirements.txt`; WHOIS will fail without it |
-| `ssl` | `error` | stdlib `ssl` unavailable | Broken Python build; TLS and HTTPS collection cannot run |
-| `socket` | `error` | stdlib `socket` unavailable | Broken Python build |
-| `cryptography` | `off` | Optional package missing | Fine: only untrusted-certificate DER decoding is unavailable; no action needed |
-| `doh` | `ok` | Primary DoH (Cloudflare) answered | — |
-| `doh` | `degraded` | Primary failed, Google fallback answered | DNS works but is slower; expect `records_source` to be the Google endpoint |
-| `doh` | `error` | No DoH endpoint answered | DoH/443 is blocked or the network is down; `collect dns` will show `dns.errors` |
-| `ip_geo` | `ok` | ip-api answered | — |
-| `ip_geo` | `degraded` | ip-api failed, ipinfo fallback answered | IP ownership still works via fallback (`ip.source == "ipinfo"`) |
-| `ip_geo` | `error` | Both providers failed | Rate limit or egress block; IP fields will be `null` with `ip.error` |
-| `whois_43` | `ok` | `whois.verisign-grs.com:43` answered | — |
-| `whois_43` | `degraded` | Connected but no data returned | TCP 43 reachable but slow/unusual; WHOIS may still work or time out |
-| `whois_43` | `error` | TCP 43 unreachable or timed out | Port 43 is blocked by firewall/proxy; expect `collect whois` to return `error: "timed out"` |
-| `tls` | `ok` | Verified handshake to example.com succeeded | — |
-| `tls` | `degraded` | Certificate read but not trusted | Local trust store or interception proxy issue; collection still reads the certificate |
-| `tls` | `error` | Handshake failed | TCP 443 egress blocked or intercepted; `collect tls` will report `ok: false` |
-| probe rows when `--probe` is absent | `off` | Live check not requested | Run `doctor --probe` to test connectivity |
+| `python` | `error` | Python 低于 3.8 | 升级 Python；否则其余检查都不可靠 |
+| `requests` | `error` | 无法导入 `requests` | `pip install -r scripts/requirements.txt` |
+| `python-whois` | `error` | 无法导入 `python-whois` | `pip install -r scripts/requirements.txt`；缺失时 WHOIS 会失败 |
+| `ssl` | `error` | 标准库 `ssl` 不可用 | Python 构建损坏；TLS 与 HTTPS 采集都无法运行 |
+| `socket` | `error` | 标准库 `socket` 不可用 | Python 构建损坏 |
+| `cryptography` | `off` | 可选包缺失 | 正常：只影响不受信任证书的 DER 解码，无需处理 |
+| `doh` | `ok` | 主 DoH（Cloudflare）应答 | — |
+| `doh` | `degraded` | 主端点失败，Google 兜底应答 | DNS 可用但更慢；`records_source` 会是 Google 端点 |
+| `doh` | `error` | 所有 DoH 端点都未应答 | DoH/443 被拦或网络中断；`collect dns` 会出现 `dns.errors` |
+| `ip_geo` | `ok` | ip-api 应答 | — |
+| `ip_geo` | `degraded` | ip-api 失败，ipinfo 兜底应答 | IP 归属仍可通过兜底工作（`ip.source == "ipinfo"`） |
+| `ip_geo` | `error` | 两个服务都失败 | 限流或出站被拦；IP 字段为 `null` 并带 `ip.error` |
+| `whois_43` | `ok` | `whois.verisign-grs.com:43` 应答 | — |
+| `whois_43` | `degraded` | 已连接但未返回数据 | TCP 43 可达但缓慢/异常；WHOIS 可能仍可用或超时 |
+| `whois_43` | `error` | TCP 43 不可达或超时 | 端口 43 被防火墙/代理拦截；`collect whois` 会返回 `error: "timed out"` |
+| `tls` | `ok` | 到 example.com 的校验握手成功 | — |
+| `tls` | `degraded` | 读到证书但不受信任 | 本地信任库或拦截代理问题；采集仍能读到证书 |
+| `tls` | `error` | 握手失败 | TCP 443 出站被拦或被拦截；`collect tls` 会报 `ok: false` |
+| 不带 `--probe` 时的探针行 | `off` | 未请求实测 | 运行 `doctor --probe` 测连通性 |
 
-`doctor` never prints environment variables; detail strings are redacted for values of secret-looking variables (`*TOKEN*`, `*KEY*`, `*SECRET*`, `*PASS*`, `*AUTH*`, `*CREDENTIAL*`, `*COOKIE*`).
+`doctor` 绝不打印环境变量；`detail` 字符串中密钥类环境变量（`*TOKEN*`、`*KEY*`、`*SECRET*`、`*PASS*`、`*AUTH*`、`*CREDENTIAL*`、`*COOKIE*`）的值会被脱敏。
 
-## Honest reporting checklist
+## 诚实汇报清单
 
-1. Quote `status` from stdout JSON, not the process exit code.
-2. For every claimed fact, cite the field path (e.g. `data.dns.records.MX`).
-3. Treat `error` / `timed out` / `exists: null` / `skipped` as **unverified**, not as a negative finding.
-4. Keep derived conclusions (fingerprint, provider inference, SPF/DMARC interpretation) in a separate inferences list.
-5. Say what could not be confirmed instead of filling gaps.
+1. 以 stdout JSON 的 `status` 为准，不看进程退出码。
+2. 每条断言的事实都给出字段路径（如 `data.dns.records.MX`）。
+3. 把 `error` / `timed out` / `exists: null` / `skipped` 当作**未确认**，而不是否定结论。
+4. 派生结论（技术指纹、服务商推断、SPF/DMARC 解读）单独放进推断列表。
+5. 说清哪些无法确认，而不是补齐空白。

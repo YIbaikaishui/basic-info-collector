@@ -18,7 +18,7 @@ import json
 import os
 import sys
 
-# 添加当前目录到路径，以便导入 core
+# 添加 scripts/ 目录到路径，以便导入同级 core 包（与 cwd 无关）
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from core import (

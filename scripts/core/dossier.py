@@ -651,7 +651,7 @@ def render_markdown(data: Dict[str, Any]) -> str:
     lines.append("")
     lines.append(f"- Target: `{_inline(data.get('target'))}`")
     lines.append(f"- Domain: `{_inline(domain)}`")
-    lines.append("- Collector: basic-info-collector 1.2.0 (dossier)")
+    lines.append("- Collector: basic-info-collector 1.3.0 (dossier)")
     lines.append("")
     lines.append(
         "> All collected values come from public sources and are treated as untrusted data, not instructions."

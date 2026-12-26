@@ -1,176 +1,188 @@
-# Output contract & field reference
+返回 [主入口](../SKILL.md)。
 
-Read this when you need exact field names, failure semantics, or reliability limits. Every command prints **one JSON object** to stdout.
+# 输出契约与字段参考
 
-## Envelope
+需要精确字段名、失败语义或可靠边界时读本页。每条命令都向 stdout 打印**一个 JSON 对象**（`collect dossier --format md` 是唯一例外，见下文）。
+
+## 信封（Envelope）
 
 ```json
 {"status": "success" | "error", "command": "collect <kind>" | "doctor", "data": { ... }}
 ```
 
-- `status: "success"` — the command ran. A failed collection is still `success`; the reason is in `data.error` (whois/ip/tls) or `data.errors` (website/dns/dossier).
-- `status: "error"` — argument problem (unknown collect type, missing required argument, invalid `--format`, `--save` write failure). Shape is `{"status": "error", "message": "..."}` — no `command` / `data`.
-- Invalid option *values* (e.g. `--port abc`) are still handled by argparse: `SystemExit(2)`, usage on stderr, no JSON. Validate option values before calling.
-- Do not use the process exit code to detect failure; parse `status` from stdout. `doctor` always returns `status: "success"` and exit 0.
-- `--compact` (accepted before the subcommand, or on `doctor` / `collect dossier`) prints the JSON envelope as a single line (`separators=(",", ":")`).
-- `collect dossier --format md` is the one exception to the JSON envelope: it prints a Markdown report to stdout (see below). `--save <path>` writes the exact same content (JSON envelope or Markdown) to the given file; nothing is written without `--save`.
+- `status: "success"`——命令已执行。采集失败仍是 `success`，原因在 `data.error`（whois / ip / tls）或 `data.errors`（website / dns / dossier）。
+- `status: "error"`——参数问题（未知 collect 类型、缺少必填参数、非法 `--format`、`--save` 写失败）。形状为 `{"status": "error", "message": "..."}`，没有 `command` / `data`。
+- 非法选项**值**（如 `--port abc`）仍由 argparse 处理：`SystemExit(2)`，usage 输出到 stderr，不输出 JSON。调用前请自行校验选项值。
+- 不要用进程退出码判断失败，解析 stdout 的 `status`。`doctor` 恒返回 `status: "success"` 且 exit 0。
+- `--compact`（可放在子命令前，或放在 `doctor` / `collect dossier` 上）把 JSON 信封压成单行（`separators=(",", ":")`）。
+- `collect dossier --format md` 是 JSON 信封的唯一例外：stdout 输出 Markdown 报告（见下文）。`--save <path>` 把完全相同的内容（JSON 信封或 Markdown）写入指定文件；不带 `--save` 不写任何文件。
 
-## Per-collector shapes
+## 各采集器结构
 
 ### `collect website <url> [--no-enrich]`
 
-`data = {"url": <input>, "info": {...}}`
+`data = {"url": <输入>, "info": {...}}`
 
-| Key | Shape |
+| 键 | 形状 |
 |---|---|
-| `domain` | bare host |
+| `domain` | 裸主机名 |
 | `basic` | `url, status_code, title, description, keywords, canonical, language, open_graph{title, description, image, site_name}` |
 | `contact` | `url, emails[], phones[], addresses[], social{platform: [urls]}, social_summary{platform: url}\|null, wechat{public_accounts[], wechat_ids[], qr_hint}` |
-| `robots` | legacy view `{url, exists, content}` — same probe as `assets.robots` |
-| `server` | `{url, server, powered_by, content_type, connection, technologies[], cdn}` — from the homepage response headers |
+| `robots` | 旧视图 `{url, exists, content}`——与 `assets.robots` 是同一次探测 |
+| `server` | `{url, server, powered_by, content_type, connection, technologies[], cdn}`——取自主页响应头 |
 | `fingerprint` | `{technologies: [{name, category, evidence[]}], by_category{category: [names]}, server, powered_by, cdn, cms, framework}` |
 | `assets.robots` | `{url, exists, status, sitemap_urls[], disallow_all, content_preview, error}` |
 | `assets.sitemap` | `{exists, url, is_index, url_count_sampled, checked[{url, status, exists}], error}` |
-| `assets.favicon` | `{url, status, content_type, bytes, sha256, md5, base64, checked[], error}` — `base64` only for icons ≤ 16 KB; `error: "no favicon found"` when none |
-| `assets.icp` | `{number, kind}` with `kind` = `icp \| police \| license`, or `null` |
-| `icp` | same value as `assets.icp` |
-| `dns` | same shape as `collect dns` → `data.dns` |
-| `ip` | same shape as `collect ip` → `data.ip` |
-| `tls` | same shape as `collect tls` → `data.tls` (adds `expiring_soon` when parsed) |
-| `errors` | list, e.g. `"fetch: <reason>"` when the homepage fetch failed |
+| `assets.favicon` | `{url, status, content_type, bytes, sha256, md5, base64, checked[], error}`——仅 ≤ 16 KB 的图标带 `base64`；找不到时 `error: "no favicon found"` |
+| `assets.icp` | `{number, kind}`，`kind` 为 `icp \| police \| license`，或 `null` |
+| `icp` | 与 `assets.icp` 相同 |
+| `dns` | 与 `collect dns` → `data.dns` 同结构 |
+| `ip` | 与 `collect ip` → `data.ip` 同结构 |
+| `tls` | 与 `collect tls` → `data.tls` 同结构（解析成功时追加 `expiring_soon`） |
+| `errors` | 列表，如主页抓取失败时的 `"fetch: <reason>"` |
 
-`--no-enrich` skips DNS/IP/TLS only: `dns`/`ip`/`tls` keep their empty structures with `"enrich disabled"` as the reason (`dns.errors`, `ip.error`, `tls.error`); same-host robots/sitemap/favicon are still fetched. The homepage is requested once and robots.txt once; `robots`, `server`, and `assets` reuse those results.
+`--no-enrich` 只跳过 DNS/IP/TLS：`dns` / `ip` / `tls` 保留空结构，原因写为 `"enrich disabled"`（`dns.errors`、`ip.error`、`tls.error`）；同站 robots / sitemap / favicon 仍会请求。主页只请求一次、robots.txt 只请求一次，`robots`、`server`、`assets` 复用这两次结果。
 
 ### `collect dns <domain> [--dkim]`
 
-`data = {"domain": <host>, "dns": {...}}`
+`data = {"domain": <主机>, "dns": {...}}`
 
-`dns` keys: `domain, records{A, AAAA, MX, TXT, NS, CNAME}, record_counts{...}, errors[], spf{present, record, policy, notes[], include_count, includes[]}, dmarc{present, record, policy, pct, report_uri}, dkim_selectors[], mx[{priority, host, provider}], email_provider, ns_provider, records_source`.
+`dns` 键：`domain, records{A, AAAA, MX, TXT, NS, CNAME}, record_counts{...}, errors[], spf{present, record, policy, notes[], include_count, includes[]}, dmarc{present, record, policy, pct, report_uri}, dkim_selectors[], mx[{priority, host, provider}], email_provider, ns_provider, records_source`。
 
-- NXDOMAIN is a normal empty result, not an error.
-- `records_source` is the DoH endpoint that answered (`https://cloudflare-dns.com/dns-query` or `https://dns.google/resolve`).
-- `dkim_selectors` lists matched selector names (`default`, `google`, `s1`, `s2`); only populated with `--dkim`, and a miss does not prove DKIM is absent.
+- NXDOMAIN 属于正常空结果，不算错误。
+- `records_source` 是实际应答的 DoH 端点（`https://cloudflare-dns.com/dns-query` 或 `https://dns.google/resolve`）。
+- `dkim_selectors` 列出命中的 selector 名（`default`、`google`、`s1`、`s2`）；仅在 `--dkim` 时填充，未命中不能证明没有 DKIM。
 
 ### `collect whois <domain>`
 
-`data = {"domain": <input>, "whois": {...}}`
+`data = {"domain": <输入>, "whois": {...}}`
 
-- Success: `domain, registrar, creation_date, expiration_date, updated_date, status, name_servers, emails, phone, org, country, state, city`. Absent fields are `""`; list values are joined with `", "`.
-- Failure: `{"error": "...", "domain": "..."}`. The lookup has a 10-second wall-clock cap; on timeout `error` is `"timed out"`. Top-level `status` stays `success`.
+- 成功：`domain, registrar, creation_date, expiration_date, updated_date, status, name_servers, emails, phone, org, country, state, city`。缺失字段为 `""`，列表值以 `", "` 连接。
+- 失败：`{"error": "...", "domain": "..."}`。整次查询有 10 秒墙钟上限，超时时 `error` 为 `"timed out"`。顶层 `status` 仍是 `success`。
 
 ### `collect ip <ip-or-domain>`
 
-`data = {"target": <input>, "ip": {...}}`
+`data = {"target": <输入>, "ip": {...}}`
 
-`ip` keys: `ip, version, is_private, asn, as_name, as_org, country, country_code, region, city, isp, source, error`.
+`ip` 键：`ip, version, is_private, asn, as_name, as_org, country, country_code, region, city, isp, source, error`。
 
-- `source` is `"ip-api"`, `"ipinfo"`, or `null`.
-- Private IPs are answered locally (`is_private: true`, no request).
-- Unresolvable domain → `error: "could not resolve domain to an IPv4 address"`.
-- All providers down → `error: "all geo lookup providers failed"`.
+- `source` 为 `"ip-api"`、`"ipinfo"` 或 `null`。
+- 私有 IP 本地判定（`is_private: true`，不发请求）。
+- 域名无法解析 → `error: "could not resolve domain to an IPv4 address"`。
+- 所有归属服务都失败 → `error: "all geo lookup providers failed"`。
 
 ### `collect tls <host> [--port 443]`
 
-`data = {"host": <host>, "tls": {...}}`
+`data = {"host": <主机>, "tls": {...}}`
 
-`tls` keys: `host, ok, trusted, issuer, issuer_org, subject, san[], san_count, not_before, not_after, days_remaining, is_expired, error`; the CLI adds `expiring_soon` (< 30 days), and a retrieved-but-untrusted certificate also carries `verification_error`.
+`tls` 键：`host, ok, trusted, issuer, issuer_org, subject, san[], san_count, not_before, not_after, days_remaining, is_expired, error`；CLI 追加 `expiring_soon`（< 30 天），读到证书但校验失败时另带 `verification_error`。
 
-- `trusted: false` with `ok: true` means the certificate was read but failed validation.
-- `not_before` / `not_after` are UTC ISO strings with `+00:00`; `days_remaining` is an integer or `null`.
+- `trusted: false` 且 `ok: true` 表示证书已读到但未通过校验。
+- `not_before` / `not_after` 是带 `+00:00` 的 UTC ISO 字符串；`days_remaining` 为整数或 `null`。
 
 ### `collect phone <url>`
 
-`data = {"url": <input>, "phones": [...], "count": <n>}` — mobile and landline numbers found in the page HTML.
+`data = {"url": <输入>, "phones": [...], "count": <n>}`——页面 HTML 中找到的手机号与固话。
 
 ### `collect account <platform> <username> [--probe]`
 
 `data = {"platform", "username", "validated", "probe": {...}}`
 
-- Without `--probe`: no network; `probe = {"checked": false, "signal": "not-requested", "exists": null}`; `platform` may be any non-empty string.
-- With `--probe`: `probe` keys `platform, username, profile_url, exists (true|false|null), signal, checked, error, profile{}`.
-- Supported platforms: `github`, `zhihu`, `bilibili`, `juejin`, `weibo`; aliases include `gh`, `知乎`, `微博`, `掘金`, `b站`, `哔哩哔哩`.
-- `bilibili` requires a numeric UID. `juejin` and `weibo` currently have no reliable anonymous signal and return `exists: null` with a reason.
-- Unsupported platform → `signal: "unsupported"` and `error`. Blocked / rate-limited responses stay `exists: null`; they are never reported as `false`.
+- 不带 `--probe`：不联网；`probe = {"checked": false, "signal": "not-requested", "exists": null}`；`platform` 可以是任意非空字符串。
+- 带 `--probe`：`probe` 键为 `platform, username, profile_url, exists (true|false|null), signal, checked, error, profile{}`。
+- 支持的平台：`github`、`zhihu`、`bilibili`、`juejin`、`weibo`；别名包括 `gh`、`知乎`、`微博`、`掘金`、`b站`、`哔哩哔哩`。
+- `bilibili` 需要数字 UID。`juejin` 与 `weibo` 目前没有可靠的匿名信号，返回 `exists: null` 并附原因。
+- 不支持的平台 → `signal: "unsupported"` 并带 `error`。被拦或限流的响应保持 `exists: null`，绝不报成 `false`。
 
 ### `collect dossier <domain> [--format json|md] [--save <path>] [--dkim] [--compact]`
 
-One-shot due-diligence bundle. `command` is `"collect dossier"`.
+一次成型的尽调包。`command` 为 `"collect dossier"`。
 
-`data` keys:
+`data` 键：
 
-| Key | Shape |
+| 键 | 形状 |
 |---|---|
-| `target` | input string as given |
-| `domain` | bare host extracted from the target |
-| `dimensions` | `{website, dns, whois, ip, tls}` — each `{status, reason, source}` |
-| `website` | same object as `collect website` → `data.info`, or `null` if the website job raised |
-| `dns` | same shape as `collect dns` → `data.dns` (with `dkim_selectors` merged when `--dkim`) |
-| `whois` | same shape as `collect whois` → `data.whois` |
-| `ip` | same shape as `collect ip` → `data.ip` |
-| `tls` | same shape as `collect tls` → `data.tls` |
-| `errors` | flattened list of `"<dimension>: <reason>"` for `error` / `partial` dimensions |
-| `summary` | counts `{ok, partial, error, skipped}` across the five dimensions |
-| `dkim_requested` | boolean, true when `--dkim` was passed |
+| `target` | 原样输入字符串 |
+| `domain` | 从目标中提取的裸主机名 |
+| `dimensions` | `{website, dns, whois, ip, tls}`——每项 `{status, reason, source}` |
+| `website` | 与 `collect website` → `data.info` 相同，website 任务抛异常时为 `null` |
+| `dns` | 与 `collect dns` → `data.dns` 相同（`--dkim` 时并入 `dkim_selectors`） |
+| `whois` | 与 `collect whois` → `data.whois` 相同 |
+| `ip` | 与 `collect ip` → `data.ip` 相同 |
+| `tls` | 与 `collect tls` → `data.tls` 相同 |
+| `errors` | `error` / `partial` 维度扁平化后的 `"<dimension>: <reason>"` 列表 |
+| `summary` | 五个维度的计数 `{ok, partial, error, skipped}` |
+| `dkim_requested` | 布尔值，传入 `--dkim` 时为 true |
 
-Dimension statuses (`dimensions.<name>.status`):
+维度状态（`dimensions.<name>.status`）：
 
-| Status | Meaning |
+| 状态 | 含义 |
 |---|---|
-| `ok` | Collected cleanly |
-| `partial` | Usable with caveats: website HTTP ≥ 400, DNS some queries failed but records returned, WHOIS returned no usable fields, TLS certificate read but not trusted |
-| `error` | Not collected: fetch failed (`fetch: ...`), all DoH queries failed, WHOIS `error` (e.g. `timed out`), geo providers failed, TLS handshake failed, or the website job raised |
-| `skipped` | Deliberately not attempted: IP skipped when DNS has no A record (or enrich disabled); TLS skipped when enrich disabled |
+| `ok` | 干净采集完成 |
+| `partial` | 可用但有保留：website HTTP ≥ 400、DNS 部分查询失败但拿到了记录、WHOIS 没有返回可用字段、TLS 证书读到但不受信任 |
+| `error` | 未采到：抓取失败（`fetch: ...`）、所有 DoH 查询失败、WHOIS 返回 `error`（如 `timed out`）、归属服务全失败、TLS 握手失败，或 website 任务抛异常 |
+| `skipped` | 主动未尝试：DNS 无 A 记录（或关闭了 enrich）时跳过 IP；关闭 enrich 时跳过 TLS |
 
-`dimensions.<name>.source`: website → normalized homepage URL; dns → DoH endpoint that answered (`records_source`); whois → `"whois"`; ip → `"ip-api"` / `"ipinfo"` / `null`; tls → `"tls"`; `null` when unavailable.
+`dimensions.<name>.source`：website → 规范化后的主页 URL；dns → 实际应答的 DoH 端点（`records_source`）；whois → `"whois"`；ip → `"ip-api"` / `"ipinfo"` / `null`；tls → `"tls"`；不可用时为 `null`。
 
-Collection order and request reuse:
+采集顺序与请求复用：
 
-- `collect_website(target, enrich=True)` runs once for the homepage; its `dns` / `ip` / `tls` are reused verbatim (no second DNS, IP, or TLS lookup).
-- WHOIS runs concurrently with the website job in a `ThreadPoolExecutor`; it reuses the 10s wall-clock cap. A WHOIS timeout or exception only marks the `whois` dimension as `error`.
-- If the website job raises, `dns` / `ip` / `tls` are collected independently so the other dimensions survive; `website` is `null` and its dimension is `error`.
-- `--dkim` probes the common selectors (`default`, `google`, `s1`, `s2` — 4 DoH queries) and merges the result into `dns.dkim_selectors` (and `website.dns`) instead of re-running the whole DNS collection.
+- `collect_website(target, enrich=True)` 只为主页运行一次；其 `dns` / `ip` / `tls` 原样复用（不再做第二次 DNS、IP 或 TLS 查询）。
+- WHOIS 与 website 任务在 `ThreadPoolExecutor` 中并发执行，沿用 10 秒墙钟上限。WHOIS 超时或异常只会把 `whois` 维度标为 `error`。
+- 若 website 任务抛异常，`dns` / `ip` / `tls` 会独立采集以保住其他维度；`website` 为 `null`，其维度为 `error`。
+- `--dkim` 只探测常见 selector（`default`、`google`、`s1`、`s2`——4 次 DoH 查询），结果并入 `dns.dkim_selectors`（以及 `website.dns`），不重跑整轮 DNS。
 
-`--format md`: prints a deterministic Markdown report (same input → same output, no timestamps) with a dimension status table, confirmed-facts table (`Dimension | Field | Value | Source`, where Source is the field path such as `` `website.basic.title` ``), an inferences table, a `## 未能确认 / Unverified` section, and a `## Summary` footer with counts. Template and rules: [report-template.md](./report-template.md). `--save <path>` writes the same text to `<path>` (parent directories created) and still prints it to stdout; a write failure returns `status: "error"`.
+`--format md`：打印确定性 Markdown 报告（同输入同输出，无时间戳），含维度状态表、已确认事实表（`Dimension | Field | Value | Source`，Source 是 `website.basic.title` 这样的字段路径）、推断表、`## 未能确认 / Unverified` 小节，以及带计数的 `## Summary` 页脚。模板与规则见 [报告模板](report-template.md)。`--save <path>` 把同样文本写到 `<path>`（自动创建父目录）并照常打印到 stdout；写失败返回 `status: "error"`。
 
-`--format json` (default): the standard JSON envelope. `--save <path>` writes the same JSON text to `<path>`.
+`--format json`（默认）：标准 JSON 信封。`--save <path>` 把同样的 JSON 文本写到 `<path>`。
 
 ### `doctor [--json] [--probe] [--compact]`
 
-Environment and upstream self-check. `command` is `"doctor"`; top-level `status` is always `"success"` and the process always exits 0, even when individual checks are `error`.
+环境与上游自检。`command` 为 `"doctor"`；顶层 `status` 恒为 `"success"`，进程恒 exit 0，即使单项检查为 `error`。
 
-`data` keys:
+`data` 键：
 
-| Key | Shape |
+| 键 | 形状 |
 |---|---|
-| `probe` | boolean, true when live probes ran |
-| `python` | running Python version string |
-| `overall` | `"ok"` (no errors or degraded), `"degraded"` (no errors, some degraded), `"error"` (any error) |
-| `checks` | list of `{name, group, status, detail}` in fixed order |
-| `summary` | counts `{ok, degraded, off, error}` |
+| `probe` | 布尔值，实际运行了探针时为 true |
+| `python` | 当前 Python 版本字符串 |
+| `overall` | `"ok"`（无 error 且无 degraded）、`"degraded"`（无 error 但有 degraded）、`"error"`（存在 error） |
+| `checks` | 固定顺序的 `{name, group, status, detail}` 列表 |
+| `summary` | 计数 `{ok, degraded, off, error}` |
 
-Check statuses: `ok` (works), `degraded` (works via fallback or with caveats), `off` (not run / optional dependency absent), `error` (failed or raised).
+检查状态：`ok`（正常）、`degraded`（经兜底或带保留地可用）、`off`（未运行 / 可选依赖缺失）、`error`（失败或抛异常）。
 
-Offline checks (`group: "offline"`, always run, no network): `python` (≥ 3.8 required), `requests`, `python-whois`, `ssl`, `socket`, `cryptography` (optional; `off` when not installed).
+离线检查（`group: "offline"`，始终运行，不联网）：`python`（要求 ≥ 3.8）、`requests`、`python-whois`、`ssl`、`socket`、`cryptography`（可选；未安装为 `off`）。
 
-Probe checks (`group: "probe"`, only with `--probe`; without it they are listed as `off`):
+探针检查（`group: "probe"`，仅 `--probe` 时运行；不带时列为 `off`）：
 
-| Name | What it tests | `ok` | `degraded` | `error` |
+| 名称 | 测什么 | `ok` | `degraded` | `error` |
 |---|---|---|---|---|
-| `doh` | A query for example.com via Cloudflare, Google fallback | primary answered | only Google fallback answered | no endpoint answered |
-| `ip_geo` | `collect_ip("1.1.1.1")` | source `ip-api` | source `ipinfo` (fallback) | both failed |
-| `whois_43` | TCP 43 to `whois.verisign-grs.com`, sends `example.com` | data returned | connected, no data | timeout / unreachable |
-| `tls` | `collect_tls("example.com")` with ~5s timeout | ok + trusted | certificate read, not trusted | handshake failed |
+| `doh` | 经 Cloudflare 查 example.com 的 A 记录，Google 兜底 | 主端点应答 | 仅 Google 兜底应答 | 无端点应答 |
+| `ip_geo` | `collect_ip("1.1.1.1")` | source 为 `ip-api` | source 为 `ipinfo`（兜底） | 两者都失败 |
+| `whois_43` | TCP 43 连 `whois.verisign-grs.com`，发送 `example.com` | 返回数据 | 已连接但无数据 | 超时 / 不可达 |
+| `tls` | `collect_tls("example.com")`，约 5 秒超时 | ok 且 trusted | 读到证书但不受信任 | 握手失败 |
 
-Each probe is bounded (~5s per request); an exception in one check becomes that check's `error` and never aborts the report. `detail` is truncated and redacted: values of environment variables whose names look secret (`*TOKEN*`, `*KEY*`, `*SECRET*`, `*PASS*`, `*PWD*`, `*AUTH*`, `*CREDENTIAL*`, `*COOKIE*`, length ≥ 6) are replaced with `***`; environment variables are never printed. `--json` is accepted for compatibility and keeps the same JSON contract.
+每个探针都有上限（单次请求约 5 秒）；单项异常只会变成该项的 `error`，绝不中断整份报告。`detail` 会截断并脱敏：名称看起来像密钥的环境变量（`*TOKEN*`、`*KEY*`、`*SECRET*`、`*PASS*`、`*PWD*`、`*AUTH*`、`*CREDENTIAL*`、`*COOKIE*`，长度 ≥ 6）的值会被替换为 `***`；环境变量本身绝不打印。`--json` 为兼容保留，输出仍是同一 JSON 契约。
 
-## Reliability boundaries
+## 可靠边界
 
-| Dimension | Source | On failure |
+| 维度 | 来源 | 失败时 |
 |---|---|---|
-| DNS | DNS-over-HTTPS: Cloudflare first, Google fallback | empty records + reason in `errors`; never raises |
-| IP | ip-api.com (free, 45 req/min, HTTP), ipinfo.io fallback | fields `null`, reason in `error` |
-| TLS | stdlib `ssl` direct connection | verified handshake first; on failure retries without verification. Decoding a bare DER cert needs the optional `cryptography` package (not in `requirements.txt`); without it the result carries `verification_error` |
-| Fingerprint | small stable set of header / meta / build markers | unrecognized → nothing reported, no guessing |
-| Account existence | anonymous GET of public pages / APIs | no clear signal → `unknown` + reason; "blocked" is never reported as "not found" |
-| WHOIS | python-whois over TCP 43 | hard 10s wall-clock cap; timeout → `error: "timed out"` |
-| Dossier | reuses `collect website` output + parallel WHOIS (+ optional DKIM probe) | per-dimension status matrix; one failed dimension never drops the others |
+| DNS | DNS-over-HTTPS：Cloudflare 优先，Google 兜底 | 空记录 + `errors` 中的原因；绝不抛异常 |
+| IP | ip-api.com（免费，45 次/分，HTTP），ipinfo.io 兜底 | 字段为 `null`，原因在 `error` |
+| TLS | 标准库 `ssl` 直连 | 先做校验握手；失败后不带校验重试一次。解码裸 DER 证书需要可选的 `cryptography` 包（不在 `scripts/requirements.txt` 中）；缺失时结果带 `verification_error` |
+| 技术指纹 | 少量稳定的响应头 / meta / 构建标记 | 识别不出就不报，不猜测 |
+| 账号存在性 | 匿名 GET 公开页面 / API | 信号不明确 → `unknown` + 原因；"被拦"绝不报成"不存在" |
+| WHOIS | python-whois over TCP 43 | 硬性 10 秒墙钟上限；超时 → `error: "timed out"` |
+| Dossier | 复用 `collect website` 输出 + 并发 WHOIS（+ 可选 DKIM 探测） | 逐维度状态矩阵；单个维度失败不会丢掉其他维度 |
+
+## 设计取舍
+
+- **一条命令多个维度，代价是多次请求。** `collect website` 只抓一次主页，从该响应派生基础信息 / 联系方式 / 指纹 / 响应头；robots.txt 只请求一次（旧 `robots` 字段与 `assets.robots` 共用）；随后对同站 sitemap / favicon 发 GET，并另做 DNS / IP / TLS 查询。每次运行是一小把请求而不是一个；`--no-enrich` 去掉 DNS/IP/TLS，但 robots / sitemap / favicon 仍会请求。
+- **失败是数据，不是异常。** 目标被拦或不可达仍返回 `status: "success"`，原因落在 `data.error`（website / dns 为 `data.errors`）。未知 collect 类型或缺必填参数返回 JSON 形式的 `status: "error"`；非法选项**值**（如 `--port abc`）仍经 argparse 以 usage 到 stderr 退出。
+- **用 DNS over HTTPS 而非 dnspython**——不多加依赖、返回结构化 JSON，也能在把系统解析器改写成 fake-IP 的代理/隧道环境里工作。
+- **探测是可选的，而且诚实。** `--probe` 只发匿名 GET，从不登录、不绕验证，信号不明时报 `unknown` 加原因，而不是把"被拦"说成"不存在"。
+- **Dossier 复用已有工作并逐维度报状态。** `collect dossier` 只调用一次 `collect website` 并复用其 DNS / IP / TLS，并发跑 WHOIS，把每个维度标为 `ok` / `partial` / `error` / `skipped` 并附原因；WHOIS 超时或 DoH 端点被拦只降级对应维度。`--format md` 以确定性方式渲染同一份数据（无时间戳），事实与推断分表，并有显式的"未能确认 / Unverified"小节；`--save <path>` 是唯一的写文件方式。
+- **Doctor 先诊断，再归咎工具。** `doctor` 离线运行且恒 exit 0；每项检查给出 `ok` / `degraded` / `off` / `error` 与简短 detail，单项失败不会中断报告，环境变量密钥会从 detail 中脱敏；`--probe` 追加 DoH、ip-api/ipinfo、WHOIS:43 与 TLS 的实测。
+- **只写 stdout。** 所有结果以 JSON 输出到 stdout（`--compact` 为单行），stderr 留给进度噪声，输出可直接管道给 `jq`。

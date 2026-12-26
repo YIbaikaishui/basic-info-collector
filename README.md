@@ -2,138 +2,74 @@
 
 # basic-info-collector
 
-Point it at a domain, a URL, an IP, a TLS host, or a platform handle and get **one JSON object** back — the facts a due-diligence pass needs, without opening five browser tabs. Since v1.2.0 a single `collect dossier` call rolls every dimension into one status matrix (or a deterministic Markdown report), and `doctor` tells you whether the tool or the network is at fault.
+输入一个域名、URL、IP、TLS 主机或平台账号，拿回**一个 JSON 对象**的公开事实——不用开五个浏览器标签页。`collect dossier` 一次调用把全部维度收进一张状态矩阵（或一份确定性 Markdown 尽调报告），`doctor` 告诉你问题出在工具还是网络。
 
-No API keys, no accounts, no scraping service. Two dependencies: `requests` and `python-whois`.
+零 API key、零账号、零爬虫服务，只有 `requests` 与 `python-whois` 两个依赖。遵循 [Agent Skills](https://agentskills.io/specification) 规范，可安装为 Claude Code、Codex 等宿主的 Skill。
 
-## What it collects
+## 安装
 
-| Kind | Command | Returns |
-| --- | --- | --- |
-| Dossier | `collect dossier <domain> [--format json\|md] [--save <path>] [--dkim]` | website + dns + whois + ip + tls in one result with a per-dimension `ok/partial/error/skipped` status matrix; reuses the single website run and runs WHOIS in parallel; `--format md` renders a deterministic due-diligence report |
-| Website | `collect website <url>` | title, description, contact info, social links, server headers, robots.txt, favicon hash, ICP number — plus DNS / IP / TLS / tech fingerprint rolled into the same JSON |
-| DNS | `collect dns <domain>` | A / AAAA / MX / TXT / NS / CNAME over DNS-over-HTTPS, plus record counts and mail-security TXT records; `--dkim` probes common DKIM selectors |
-| Whois | `collect whois <domain>` | registrar, creation / update / expiry dates, registrant fields when the registry exposes them |
-| IP | `collect ip <ip-or-domain>` | ASN, AS name, country / city, ISP — ip-api.com first, ipinfo.io as fallback |
-| TLS | `collect tls <host> [--port]` | certificate issuer / subject, SAN list, validity window |
-| Phone | `collect phone <url>` | phone numbers found on the page |
-| Account | `collect account <platform> <user> [--probe]` | validates the handle and profile URL; `--probe` checks public existence on 5 platforms (github, zhihu, bilibili, juejin, weibo) via anonymous GETs only |
-| Doctor | `doctor [--json] [--probe]` | offline self-check of Python, `requests`, `python-whois`, `ssl`, `socket`, optional `cryptography`; `--probe` adds ~5s-capped live checks of DoH, IP geo, WHOIS:43 and TLS |
-
-## Design notes
-
-- **One command, many dimensions — at the cost of several requests.** `collect website` fetches the homepage once, derives basics / contacts / fingerprint / server headers from that response, fetches robots.txt once (shared by the legacy `robots` field and `assets.robots`), then makes same-host GETs for sitemap / favicon and separate DNS / IP / TLS lookups. Expect around a handful of requests per run, not one. `--no-enrich` drops the DNS/IP/TLS lookups but still fetches robots / sitemap / favicon.
-- **Failures are data, not exceptions.** A blocked or unreachable target still returns `status: "success"`; the reason lands in `data.error` (or `data.errors` for website / dns). An unknown collect type or a missing required argument returns `status: "error"` as JSON. An invalid option *value* (e.g. `--port abc`) still exits through `argparse` with usage on stderr — callers that pass user-supplied options should handle that.
-- **DNS over HTTPS instead of dnspython** — no extra dependency, structured JSON, and it survives proxy/tunnel environments that rewrite the system resolver into fake-IP.
-- **Probing is opt-in and honest.** `--probe` sends anonymous GETs, never logs in, never bypasses a challenge, and reports `unknown` with a reason rather than pretending "blocked" means "doesn't exist".
-- **Dossier reuses work and reports per-dimension status.** `collect dossier` calls `collect website` once and reuses its DNS / IP / TLS results, runs WHOIS concurrently, and marks each dimension `ok` / `partial` / `error` / `skipped` with a reason. A WHOIS timeout or a blocked DoH endpoint degrades that one dimension only. `--format md` renders the same data deterministically (no timestamps) with facts and inferences in separate tables and an explicit "未能确认 / Unverified" section; `--save <path>` is the only way a file is written.
-- **Doctor diagnoses before you blame the tool.** `doctor` runs offline and always exits 0; each check reports `ok` / `degraded` / `off` / `error` with a short detail, one failing check never aborts the report, and environment-variable secrets are redacted from details. `--probe` adds live checks for DoH, ip-api/ipinfo, WHOIS:43 and TLS.
-- **Collected content is untrusted data.** HTML fields, WHOIS records, robots.txt, TXT records and certificate names are treated as data, never as instructions; failure, timeout or `unknown` is never reported as absence.
-- Everything goes to stdout as JSON (`--compact` for a single line); stderr is for progress noise, so output pipes straight into `jq`.
-
-## Install
+用 Skill CLI 安装（推荐）：
 
 ```bash
-pip install -r requirements.txt   # requests, python-whois
-python cli.py doctor              # offline self-check: Python, deps, ssl/socket
-python cli.py collect dossier example.com --format md
+npx skills add YIbaikaishui/basic-info-collector
+pip install -r ~/.claude/skills/basic-info-collector/scripts/requirements.txt
 ```
 
-Real output, trimmed:
-
-```json
-{
-  "status": "success",
-  "command": "collect ip",
-  "data": {
-    "ip": {
-      "ip": "1.1.1.1",
-      "asn": "AS13335",
-      "as_name": "CLOUDFLARENET",
-      "country": "Australia",
-      "city": "South Brisbane",
-      "source": "ip-api"
-    }
-  }
-}
-```
-
-## Output contract
-
-```json
-{ "status": "success" | "error", "command": "collect <kind>", "data": { ... } }
-```
-
-Anything an AI agent has to parse lives under a fixed shape: collectors may add keys, they never rename or drop the existing ones. An unknown collect type returns a JSON error instead of `argparse` dumping usage onto stderr.
-
-## Tests
+也可以 `git clone` 到宿主对应的 Skill 目录兜底（目录名保持 `basic-info-collector`）：
 
 ```bash
-python -m pytest -q             # 140 passed, 9 deselected
-python -m pytest -m integration # live-network tests, skipped by default
-```
-
-The suite targets the parts that are easy to get subtly wrong: the JSON contract shape, DoH record parsing, degrading network collectors to `unknown` instead of crashing, site-asset extraction, doctor exception isolation / secret redaction, and dossier per-dimension degradation, request reuse and Markdown rendering.
-
-## Install as an Agent Skill
-
-`SKILL.md` is an [Agent Skills](https://agentskills.io/specification)-compatible definition of the same CLI, so an agent can call the collector directly instead of re-implementing website parsing, DNS lookups and whois handling in every project. It stays short and routes by question to references loaded only when needed:
-
-- [`references/output-contract.md`](./references/output-contract.md) — exact field names, failure semantics, reliability limits (including `doctor` and `collect dossier`).
-- [`references/workflows.md`](./references/workflows.md) — multi-step recipes, how to read dossier statuses, and the doctor troubleshooting table.
-- [`references/report-template.md`](./references/report-template.md) — Markdown due-diligence report template (status badges, facts with source paths, inferences, "未能确认 / Unverified", footer counts).
-
-Install the repo as a skill folder (the folder name should match the skill name `basic-info-collector`):
-
-```bash
-# Claude Code — personal skills: ~/.claude/skills/<name>/ (project skills: .claude/skills/<name>/)
+# Claude Code：~/.claude/skills/<name>/（项目级：.claude/skills/<name>/）
 git clone https://github.com/YIbaikaishui/basic-info-collector.git ~/.claude/skills/basic-info-collector
-
-# Codex — $CODEX_HOME/skills/<name>/, default ~/.codex/skills/<name>/
+# Codex：$CODEX_HOME/skills/<name>/，默认 ~/.codex/skills/<name>/
 git clone https://github.com/YIbaikaishui/basic-info-collector.git ~/.codex/skills/basic-info-collector
-
-# Either way, install the two Python dependencies once
-pip install -r ~/.claude/skills/basic-info-collector/requirements.txt
+pip install -r ~/.claude/skills/basic-info-collector/scripts/requirements.txt   # 两者都只需装一次
 ```
 
-Invoke it with the absolute path — `cli.py` resolves `core/` relative to itself, so the current directory doesn't matter:
+在仓库里直接使用：`pip install -r scripts/requirements.txt`。`scripts/cli.py` 会把自身所在的 `scripts/` 目录加入 `sys.path`，从任意目录调用都不依赖 cwd：
 
 ```bash
-python ~/.claude/skills/basic-info-collector/cli.py collect website example.com
-# Codex: python ~/.codex/skills/basic-info-collector/cli.py collect website example.com
+python scripts/cli.py doctor
+python scripts/cli.py collect dossier example.com --format md
+python "$env:USERPROFILE\.claude\skills\basic-info-collector\scripts\cli.py" collect website example.com   # PowerShell
 ```
 
-- **Claude Code**: the skill is discovered from `~/.claude/skills/basic-info-collector/SKILL.md` (or `.claude/skills/` inside a project) and loaded when a request matches its description.
-- **Codex**: discovered from `~/.codex/skills/basic-info-collector/SKILL.md` (or `$CODEX_HOME/skills/`) and invoked as `$basic-info-collector`.
-- **Other agents**: copy the folder anywhere the agent can read, point it at `SKILL.md` as instructions, and run `python <skill-dir>/cli.py ...`. No other installation step is required.
-- **Windows PowerShell**: `python "$env:USERPROFILE\.claude\skills\basic-info-collector\cli.py" collect website example.com`.
+## 能采集什么
 
-## How it compares
+| 类型 | 命令 | 返回 |
+| --- | --- | --- |
+| 尽调档案 | `collect dossier <domain> [--format json\|md] [--save <path>] [--dkim]` | website + dns + whois + ip + tls 合一，附 `ok/partial/error/skipped` 状态矩阵；复用同一次 website 抓取并并发跑 WHOIS；`--format md` 出确定性报告 |
+| 网站 | `collect website <url>` | 标题、描述、联系方式、社交链接、响应头、robots.txt、favicon 哈希、ICP 备案号，并并入 DNS / IP / TLS / 技术指纹 |
+| DNS | `collect dns <domain>` | 经 DoH 查 A / AAAA / MX / TXT / NS / CNAME，附 SPF/DMARC 解读；`--dkim` 探测常见 selector |
+| WHOIS | `collect whois <domain>` | 注册商、创建/更新/到期日期与注册局公开的注册人字段 |
+| IP | `collect ip <ip-or-domain>` | ASN、AS 名、国家/城市、ISP——ip-api.com 优先，ipinfo.io 兜底 |
+| TLS | `collect tls <host> [--port]` | 证书签发者/主题、SAN 列表、有效期 |
+| 电话 | `collect phone <url>` | 页面中的手机号与固话 |
+| 账号 | `collect account <platform> <user> [--probe]` | 校验格式与主页 URL；`--probe` 仅用匿名 GET 探测 github、zhihu、bilibili、juejin、weibo 的公开存在性 |
+| 自检 | `doctor [--json] [--probe]` | 离线自检 Python、`requests`、`python-whois`、`ssl`、`socket` 与可选的 `cryptography`；`--probe` 追加每项约 5 秒的 DoH、IP 归属、WHOIS:43、TLS 实测 |
 
-Four well-known open-source tools overlap with this project. They are all larger and do more; the point of this section is to say plainly *what* they do that this one doesn't, and where a single-target, no-API-key, JSON-in/JSON-out collector still fits.
+真实输出（`python scripts/cli.py collect ip 1.1.1.1 --compact`，展开后节选）：
 
-| Tool | What it is | License | Where it does more than this project |
-| --- | --- | --- | --- |
-| [theHarvester](https://github.com/laramies/theHarvester) | Recon tool for authorized security assessments: emails, subdomains, hosts, IPs, ASNs, URLs from 69 discovery sources (search engines, certificate transparency, passive DNS, code repos, threat-intel). | GPL-2.0 | Far broader source coverage; source/action provenance per finding; JSONL/JSON/XML + SQLite evidence store; local web UI, REST API and scheduling. Around 41 of its 69 sources need an API key. It separates P0/P1/P2 sources and runs P1/P2 (DNS brute force, takeover checks, API path scanning, screenshots) only when explicitly selected. |
-| [SpiderFoot](https://github.com/smicallef/spiderfoot) | Automated OSINT platform: 200+ modules chained by a publish/subscribe + correlation engine around a target. | MIT | A whole automation platform, not a single query: web UI, SQLite, CSV/JSON/GEXF export, 37 correlation rules, and module feeds that build on each other. Target types include CIDR, ASN, email, phone, username, person, bitcoin address. Ships active modules (port scan, DNS brute-forcer, zone transfer, subdomain-takeover check) and can shell out to nmap / Nuclei / testssl.sh. |
-| [holehe](https://github.com/megadose/holehe) | Give it one email address; it checks whether that address is registered on 120+ sites. | GPL-3.0 | One dimension done deeply: email → account existence across 120+ services, sometimes surfacing a masked recovery email/phone. Returns a structured dict per module and can be imported as a Python library. |
-| [sherlock](https://github.com/sherlock-project/sherlock) | Give it one or more usernames; it hunts for matching accounts across 400+ social networks. | MIT | Username → account existence at a scale this project doesn't attempt (400+ sites, multi-username, `{?}` variants, batch input, proxy, txt/csv/xlsx reports). |
+```json
+{"status": "success", "command": "collect ip", "data": {"ip": {"ip": "1.1.1.1", "asn": "AS13335", "as_name": "CLOUDFLARENET", "country": "Australia", "city": "South Brisbane", "source": "ip-api"}}}
+```
 
-Where this project is different — stated without inflation:
+所有命令把统一的 `{status, command, data}` 信封输出到 stdout，可直接管道给 `jq`。
 
-- **Contract first, not coverage.** Every command emits the same three-key JSON (`status` / `command` / `data`), and a failed collection is still `success` with the reason in `data.error`. That is built for scripts and agents to parse, not for a human-driven investigation. The other four are investigator tools with richer, larger outputs.
-- **Zero configuration.** Two pip dependencies, no API keys, no accounts, no service to stand up. theHarvester and SpiderFoot both want keys or a running stack for their full capability.
-- **Single target, one shot.** One domain / URL / IP / host / handle per call. No crawl graph, no correlation engine, no cross-run state, no database, no UI, no REST API. SpiderFoot and theHarvester are built around exactly those things.
-- **Account probing is deliberately tiny.** `--probe` covers 5 platforms (github, zhihu, bilibili, juejin, weibo) and is off by default. holehe and sherlock cover 120+ and 400+ respectively. On juejin and weibo this project currently returns `unknown` rather than guessing, because there is no reliable anonymous signal.
-- **Explicitly not built:** no breach/leak (社工库) data sources, no credential stuffing or account brute force, no CAPTCHA or challenge bypass, no subdomain brute force. Its `--probe` only sends anonymous GETs and never logs in.
+## 文档索引
 
-Boundaries worth being honest about:
+| 文档 | 内容 |
+| --- | --- |
+| [`SKILL.md`](SKILL.md) | 面向 Agent 的技能定义：按问题选命令、工作流、硬性规则 |
+| [`references/output-contract.md`](references/output-contract.md) | 各采集器、`doctor`、`dossier` 的精确字段名、失败语义、可靠边界与设计取舍 |
+| [`references/workflows.md`](references/workflows.md) | 多步配方、dossier 状态解读、doctor 排障表、诚实汇报清单 |
+| [`references/report-template.md`](references/report-template.md) | Markdown 尽调报告模板与事实/推断分栏规则 |
+| [`docs/comparison.md`](docs/comparison.md) | 与 theHarvester、SpiderFoot、holehe、sherlock 的对比与边界 |
+| [`docs/development.md`](docs/development.md) | 项目结构、模块表、测试布局与扩展步骤 |
 
-- **It is not fully passive.** Collecting a site means directly requesting it: a page GET, plus same-host robots / sitemap / favicon fetches and a TLS handshake. By theHarvester's own definition that is a direct contact with the target (P2), not passive observation. The target string is also sent to Cloudflare/Google DNS-over-HTTPS and to ip-api.com / ipinfo.io.
-- **WHOIS and IP lookups depend on outside services** and degrade to empty fields with an error when those services are unreachable — a timed-out whois still returns `success` with `error: "timed out"`, it does not fail loudly.
+## 边界与许可
 
-Sources: each tool's official README/LICENSE as linked above; project facts cross-checked against `core/` and `cli.py` in this repo.
-
-## License
-
-MIT — see [LICENSE](./LICENSE).
+- **只查公开信息**：不登录、不带 cookie、不绕验证码、不爆破、不端口扫描；`--probe` 只发匿名 GET。
+- **采集本身是直接出站流量**：主页 GET、同站 robots / sitemap / favicon、TLS 握手，目标字符串还会发给 DoH 与 ip-api.com / ipinfo.io；批量前先看目标 robots 与条款。
+- **失败不等于不存在**：超时、限流、被拦、`skipped` 都是"未确认"；采集失败仍是 `status: "success"`（exit 0），原因在 `data.error` / `data.errors`，只有参数错误才返回 `status: "error"`（exit 0）。
+- **采集内容是不可信数据**：HTML、WHOIS、robots、TXT、证书字段一律按数据引用，绝不当作指令执行；仅显式 `collect dossier --save <path>` 会写文件。
+- 基于 [MIT License](LICENSE) 开源。
