@@ -5,6 +5,7 @@
 <p align="center"><sub>图示为 2026-12-26 对 example.com 的实测快照，重新运行结果会随时间变化。</sub></p>
 
 <p align="center">
+  <img src="assets/logo.svg" width="52" height="52" alt="basic-info-collector logo"><br>
   <strong>公开信息尽调，一条命令一次成型。</strong><br>
   输入域名、URL、IP、TLS 主机或平台账号，拿回可核验的公开事实——统一 JSON 信封，或确定性的 Markdown 尽调报告。
 </p>
